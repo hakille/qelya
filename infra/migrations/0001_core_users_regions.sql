@@ -1,5 +1,5 @@
 -- =============================================================================
--- Liquid Cards OS — PostgreSQL 16 Production Migration 0001
+-- Qelya v0.5.0 — PostgreSQL 16 Production Migration 0001
 -- Core Users, Data Residency Regions, AEAD Preferences & Row-Level Security
 -- =============================================================================
 

@@ -8,14 +8,16 @@ use liquid_crypto::{Ed25519SoftwareEnclave, HardwareSigner};
 use liquid_gateway::{
     build_http_router, quic_exchange_frames, spawn_quic_server, AppState, AuditUndoResponse,
     AuthRegisterPasskeyResponse, AuthSessionResponse, AuthStatusResponse, AutonomyUpdateResponse,
-    BootstrapResponse, GatewayConfig, HealthResponse, HistoryListResponse, IntentResponse,
-    LedgerJournalResponse, McpCallResponse, McpListResponse, McpRegisterResponse,
-    McpToggleResponse, MutateResponse, P2pChallengeResponse, PayExecuteResponse,
-    PermissionResolveResponse, ProactiveActResponse, ProactivePulseUpdateResponse,
+    BootstrapResponse, FxRatesResponse, GatewayConfig, HealthResponse, HistoryListResponse,
+    IntentResponse, LedgerJournalResponse, LedgerTransferResponse, McpCallResponse,
+    McpListResponse, McpRegisterResponse, McpToggleResponse, MutateResponse,
+    P2pChallengeResponse, PayExecuteResponse, PermissionResolveResponse, PersistedCardResponse,
+    PersistedCardsListResponse, ProactiveActResponse, ProactivePulseUpdateResponse,
     ProactiveSnapshotResponse, RoutineMutationResponse, RoutineRunResponse, RoutinesListResponse,
-    ShareResponse, SharedCardResponse, SingleUseCardResponse, SubscriptionControlResponse,
-    SubscriptionStatusDto, TimelineActionResponse, ToggleProjectResponse,
-    UpdatePreferencesResponse, VisionResponse, WsRpcResponse, WsTelemetryEnvelope,
+    ShareResponse, SharedCardResponse, SingleUseCardResponse, SpendingAnalyticsResponse,
+    StorageConfig, SubscriptionControlResponse, SubscriptionStatusDto, TimelineActionResponse,
+    ToggleProjectResponse, UpdatePreferencesResponse, VisionResponse, WsRpcResponse,
+    WsTelemetryEnvelope,
 };
 use liquid_primitives::{decode_card_ast, decode_patch_ast, CardValidator, PrimitiveNode};
 use reqwest::StatusCode;
@@ -2051,4 +2053,382 @@ async fn recent_card_history_ring_buffer_and_expanded_wiki_routing_e2e() {
     let hist_ws: HistoryListResponse = serde_json::from_value(hist_ws_rpc.data.unwrap()).unwrap();
     assert_eq!(hist_ws.count, 8);
     assert_eq!(hist_ws.recent_cards[0].card_id, hist_rest.recent_cards[0].card_id);
+}
+
+#[tokio::test]
+async fn v05_health_metrics_security_headers_and_ws_lcbp_roundtrip() {
+    let (addr, state) = spawn_test_http_server(GatewayConfig {
+        http_port: 0,
+        quic_port: 0,
+        ..GatewayConfig::default()
+    })
+    .await;
+    let base = format!("http://{addr}");
+    let client = reqwest::Client::new();
+
+    // 1. GET /api/v1/health verifies v0.5.0 metadata, subsystems, and security headers
+    let health_res = client.get(format!("{base}/api/v1/health")).send().await.unwrap();
+    assert_eq!(health_res.status(), StatusCode::OK);
+    assert_eq!(
+        health_res.headers().get("x-content-type-options").unwrap(),
+        "nosniff"
+    );
+    assert_eq!(
+        health_res.headers().get("referrer-policy").unwrap(),
+        "strict-origin-when-cross-origin"
+    );
+    assert!(health_res.headers().contains_key("permissions-policy"));
+    assert!(health_res.headers().contains_key("x-ratelimit-remaining"));
+
+    let health: HealthResponse = health_res.json().await.unwrap();
+    assert_eq!(health.version, "0.5.0");
+    assert!(health.ledger_balanced);
+    assert!(health.active_sessions >= 1);
+    assert_eq!(health.storage_backend, "in_memory");
+    assert_eq!(health.subsystems.ledger, "ok");
+    assert_eq!(health.subsystems.storage, "ok");
+
+    // 2. Open a binary WebSocket connection and verify LCBP frame round-trip + live active_ws_connections gauge
+    let ws_url = format!("ws://{addr}/ws/lcbp");
+    let (mut ws, _) = tokio_tungstenite::connect_async(&ws_url).await.unwrap();
+    let welcome_bin = ws.next().await.unwrap().unwrap();
+    let welcome_bytes = match welcome_bin {
+        WsMessage::Binary(b) => b.to_vec(),
+        other => panic!("expected binary LCBP welcome frame, got {other:?}"),
+    };
+    let welcome_hdr = inspect_frame_header(&welcome_bytes).unwrap();
+    assert_eq!(welcome_hdr.frame_type, FrameType::CardInit);
+    let _welcome_json = ws.next().await.unwrap().unwrap();
+
+    // Send intent over WS and verify binary LCBP decode round-trip
+    let session_key_bytes = hex::decode(state.session_key_hex()).unwrap();
+    let session_key: [u8; 32] = session_key_bytes.try_into().unwrap();
+    let (frames, rpc) = ws_rpc(
+        &mut ws,
+        serde_json::json!({
+            "req_id": "v05-tip",
+            "type": "intent",
+            "input": "pourboire 15% sur 80€ à 4 personnes"
+        }),
+    )
+    .await;
+    assert!(rpc.ok);
+    assert_eq!(frames.len(), 1);
+    let decoded = decode_frame(&session_key, 1, &frames[0]).unwrap();
+    assert_eq!(decoded.frame_type, FrameType::CardInit);
+    let decoded_card = decode_card_ast(&decoded.payload).unwrap();
+    CardValidator::validate(&decoded_card).unwrap();
+
+    // Trigger a proactive routine so proactive_routines_executed increments
+    let _ = client
+        .post(format!("{base}/api/v1/routines/run"))
+        .json(&serde_json::json!({ "routine_id": "routine_morning_brief" }))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+
+    // 3. Scrape /api/v1/metrics while WS is open -> active_ws_connections must be 1
+    let metrics_res = client
+        .get(format!("{base}/api/v1/metrics"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(metrics_res.status(), StatusCode::OK);
+    let ct = metrics_res
+        .headers()
+        .get("content-type")
+        .unwrap()
+        .to_str()
+        .unwrap();
+    assert!(ct.starts_with("text/plain"));
+    let body = metrics_res.text().await.unwrap();
+    assert!(body.contains("requests_total "));
+    assert!(body.contains("active_ws_connections 1"));
+    assert!(body.contains("cards_generated_total "));
+    assert!(body.contains("ledger_transfers_total "));
+    assert!(body.contains("proactive_routines_executed 1"));
+
+    // Close WS and confirm active_ws_connections drops back to 0
+    ws.close(None).await.unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+    let body_after = client
+        .get(format!("{base}/api/v1/metrics"))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(body_after.contains("active_ws_connections 0"));
+}
+
+#[tokio::test]
+async fn v05_signed_ledger_transfer_spending_analytics_cards_persistence_and_fx() {
+    let (addr, _) = spawn_test_http_server(GatewayConfig {
+        http_port: 0,
+        quic_port: 0,
+        ..GatewayConfig::default()
+    })
+    .await;
+    let base = format!("http://{addr}");
+    let client = reqwest::Client::new();
+
+    // 1. Baseline spending analytics before transfer
+    let before: SpendingAnalyticsResponse = client
+        .get(format!("{base}/api/v1/analytics/spending"))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(before.daily_series.len(), 7);
+    assert_eq!(before.daily_series[6].day_label, "Auj.");
+    assert!(!before.categories.is_empty());
+    assert_eq!(before.remaining_to_live_minor, 128_440);
+
+    // 2. Reject invalid transfers (zero amount, empty recipient, insufficient funds)
+    let bad_zero = client
+        .post(format!("{base}/api/v1/ledger/transfer"))
+        .json(&serde_json::json!({ "recipient_name": "Camille", "amount_minor": 0 }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_zero.status(), StatusCode::BAD_REQUEST);
+
+    let bad_empty = client
+        .post(format!("{base}/api/v1/ledger/transfer"))
+        .json(&serde_json::json!({ "recipient_name": "   ", "amount_minor": 1000 }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_empty.status(), StatusCode::BAD_REQUEST);
+
+    let bad_funds = client
+        .post(format!("{base}/api/v1/ledger/transfer"))
+        .json(&serde_json::json!({ "recipient_name": "Camille", "amount_minor": 9_999_999 }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_funds.status(), StatusCode::CONFLICT);
+
+    // 3. Execute valid signed double-entry transfer
+    let trf: LedgerTransferResponse = client
+        .post(format!("{base}/api/v1/ledger/transfer"))
+        .json(&serde_json::json!({
+            "recipient_name": "Camille Laurent",
+            "amount_minor": 2500,
+            "currency": "EUR",
+            "memo": "Dîner Saint-Germain"
+        }))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(trf.transfer_id.starts_with("trf_"));
+    assert_eq!(trf.amount_minor, 2500);
+    assert_eq!(trf.receipt_hash.len(), 64);
+    assert_eq!(trf.signature_hex.len(), 128);
+    assert_eq!(trf.device_pubkey_hex.len(), 64);
+    assert!(trf.ledger_balanced);
+    assert_eq!(trf.balances.checking_minor, 184_250 - 2_500);
+    assert_eq!(trf.balances.remaining_to_live_minor, 128_440 - 2_500);
+
+    // 4. Freeze a subscription and verify spending analytics recalculates live
+    let _ = client
+        .post(format!("{base}/api/v1/subscriptions/sub_netflix/control"))
+        .json(&serde_json::json!({ "status": "frozen" }))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+
+    let after: SpendingAnalyticsResponse = client
+        .get(format!("{base}/api/v1/analytics/spending"))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(after.daily_series[6].amount_minor, before.daily_series[6].amount_minor + 2_500);
+    assert_eq!(after.total_7d_minor, before.total_7d_minor + 2_500);
+    assert_eq!(after.remaining_to_live_minor, 128_440 - 2_500);
+    assert!(after.frozen_subscriptions_monthly_minor > 0);
+    assert!(after.active_subscriptions_monthly_minor < before.active_subscriptions_monthly_minor);
+
+    // 5. Card persistence: intent auto-persists by numeric card_id AND POST /api/v1/cards persists crd_* share link
+    let intent: IntentResponse = client
+        .post(format!("{base}/api/v1/intent"))
+        .json(&serde_json::json!({ "input": "500 eur en xof" }))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let hydrated_auto: PersistedCardResponse = client
+        .get(format!("{base}/api/v1/cards/{}", intent.card.card_id))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(hydrated_auto.card.card_id, intent.card.card_id);
+    assert_eq!(hydrated_auto.card.title, intent.card.title);
+
+    let saved: PersistedCardResponse = client
+        .post(format!("{base}/api/v1/cards"))
+        .json(&serde_json::json!({
+            "card": intent.card,
+            "pinned": true,
+            "source": "web_pin"
+        }))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(saved.id.starts_with("crd_"));
+    assert!(saved.pinned);
+    assert_eq!(saved.share_url, format!("/card/{}", saved.id));
+
+    let hydrated_share: PersistedCardResponse = client
+        .get(format!("{base}/api/v1/cards/{}", saved.id))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(hydrated_share.id, saved.id);
+    assert_eq!(hydrated_share.card.card_id, intent.card.card_id);
+
+    let listed: PersistedCardsListResponse = client
+        .get(format!("{base}/api/v1/cards"))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(listed.count >= 2);
+
+    let missing = client
+        .get(format!("{base}/api/v1/cards/nonexistent-card-id"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+
+    // 6. Live / offline FX rates endpoint exposes all 7 currencies including BCEAO XOF peg
+    let fx: FxRatesResponse = client
+        .get(format!("{base}/api/v1/fx/rates"))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(fx.base, "EUR");
+    for code in ["EUR", "USD", "GBP", "CHF", "JPY", "XOF", "CAD"] {
+        assert!(fx.rates.contains_key(code), "missing FX code {code}");
+    }
+    assert!((fx.rates["XOF"] - 655.957).abs() < 1e-6);
+}
+
+#[tokio::test]
+async fn v05_sliding_window_rate_limit_headers_and_postgres_storage_hook() {
+    let (addr, _) = spawn_test_http_server(GatewayConfig {
+        http_port: 0,
+        quic_port: 0,
+        rate_limit_capacity: 3.0,
+        rate_limit_refill_per_sec: 0.0,
+        storage: StorageConfig {
+            database_url: Some("postgres://qelya:secret@db:5432/qelya".to_string()),
+            max_pool_connections: 16,
+            card_ring_capacity: 16,
+        },
+        ..GatewayConfig::default()
+    })
+    .await;
+    let base = format!("http://{addr}");
+    let client = reqwest::Client::new();
+
+    // Health reports PostgreSQL hook readiness without failing zero-config launch
+    let health: HealthResponse = client
+        .get(format!("{base}/api/v1/health"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(health.storage_backend, "in_memory_postgres_ready");
+
+    // 3 requests succeed with X-RateLimit-Remaining decrementing 2 -> 1 -> 0
+    for expected_remaining in ["2", "1", "0"] {
+        let res = client
+            .get(format!("{base}/api/v1/fx/rates"))
+            .header("x-client-id", "sliding-window-tester")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        assert_eq!(
+            res.headers().get("x-ratelimit-remaining").unwrap(),
+            expected_remaining
+        );
+        assert_eq!(res.headers().get("x-ratelimit-limit").unwrap(), "3");
+        assert_eq!(res.headers().get("x-content-type-options").unwrap(), "nosniff");
+    }
+
+    // 4th request returns 429 Too Many Requests with security + Retry-After headers
+    let throttled = client
+        .get(format!("{base}/api/v1/fx/rates"))
+        .header("x-client-id", "sliding-window-tester")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(throttled.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(throttled.headers().get("x-ratelimit-remaining").unwrap(), "0");
+    assert!(throttled.headers().contains_key("retry-after"));
+    assert_eq!(
+        throttled.headers().get("x-content-type-options").unwrap(),
+        "nosniff"
+    );
+
+    // Health probe remains 200 OK even when client API quota is exhausted
+    let probe = client
+        .get(format!("{base}/api/v1/health"))
+        .header("x-client-id", "sliding-window-tester")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(probe.status(), StatusCode::OK);
 }

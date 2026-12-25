@@ -1,8 +1,8 @@
-# Architecture Internationale de Production — Qelya
+# Architecture Internationale de Production — Qelya v0.5.0
 
 > **Classification** : Document d'Architecture Technique & Sécurité (Principal Infrastructure Blueprint — Rust Core & `LCBP v0.1`)  
-> **Version** : 2.0 (2026 — Production Multi-Régions)  
-> **Périmètre** : Topologie Edge Active-Active, PostgreSQL 16 & Souveraineté des Données, Authentification Zero-Trust, Gouvernance IA (Meta Muse × Google A2UI 1.0 × MCP)
+> **Version** : `v0.5.0` (2026 — Production Multi-Régions)  
+> **Périmètre** : Topologie Edge Active-Active, PostgreSQL 16 & Souveraineté des Données, Authentification Zero-Trust, Observabilité Prometheus (`/api/v1/metrics`), Gouvernance IA (Meta Muse × Google A2UI 1.0 × MCP)
 
 ---
 
@@ -199,8 +199,11 @@ Les scripts de `infra/migrations/` sont ordonnés lexicographiquement et montés
 4. `0004_ai_autonomy_permissions.sql` — `ai_autonomy_policies`, `ai_permission_requests`, `ai_action_audit_log`.
 5. `0005_mcp_proactive_signals.sql` — `mcp_servers`, `mcp_tool_grants`, `proactive_goals`, `proactive_pulses`.
 
-### 5.2 Chaîne CI/CD & Durcissement Conteneur
+### 5.2 Chaîne CI/CD, Observabilité & Durcissement Conteneur (v0.5.0)
 
-- **Image Multi-Étapes (`infra/Dockerfile`)** : compilation Vite/React 18 (`node:22-bookworm-slim`) → compilation Rust release (`rust:1-bookworm`) → runtime minimal (`debian:bookworm-slim`, utilisateur non-root `uid=10001`, système de fichiers racine en lecture seule en Kubernetes).
-- **Autoscaling Kubernetes (`infra/k8s/deployment.yaml`)** : `HorizontalPodAutoscaler` de **3 à 50 réplicas** par cellule, `PodDisruptionBudget` (`minAvailable: 2`), sondes `startupProbe`, `readinessProbe` et `livenessProbe` sur `GET /api/v1/health:8080`, double exposition TCP `:8080` et UDP `:8443`.
-- **Infrastructure as Code (`infra/terraform/main.tf`)** : déploiement reproductible sur `["eu-west-3", "us-east-1", "ap-northeast-1", "af-south-1"]` avec chiffrement KMS régional, PostgreSQL 16 managé et équilibreur de charge Global Anycast QUIC/HTTP3.
+- **Pipelines GitHub Actions (`.github/workflows/`)** :
+  - `ci.yml` : 3 jobs parallèles sur chaque push/PR vers `main` — `rust-core` (`cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, checks `#![no_std]`), `web-os` (Node 22 + `npm ci` + `npm run build`), `android-app` (JDK 21 + Android SDK 35 + Gradle 8.8 `testDebugUnitTest assembleDebug` + `apksigner verify` + upload APK).
+  - `release-android.yml` : déclenché sur tag `v*` ou `workflow_dispatch`, compile et signe `Qelya-<tag>-android.apk`, calcule l'empreinte SHA-256 et publie automatiquement l'APK et son `.sha256` sur la GitHub Release.
+- **Image Multi-Étapes (`infra/Dockerfile`)** : compilation Vite/React 18 (`node:22-bookworm-slim`) → compilation Rust release (`rust:1-bookworm`) → runtime minimal (`debian:bookworm-slim`, utilisateur non-root `qelya` `uid=10001`, entrypoint `tini`, `HEALTHCHECK` sur `/api/v1/health`, système de fichiers racine en lecture seule en Docker Compose & Kubernetes).
+- **Observabilité & Autoscaling Kubernetes (`infra/k8s/deployment.yaml`, namespace `qelya`)** : image `ghcr.io/hakille/qelya-gateway:0.5.0`, annotations Prometheus (`prometheus.io/scrape: "true"`, `prometheus.io/port: "8080"`, `prometheus.io/path: "/api/v1/metrics"`), `HorizontalPodAutoscaler` de **3 à 50 réplicas** par cellule, `PodDisruptionBudget` (`minAvailable: 2`), sondes `startupProbe`, `readinessProbe` et `livenessProbe` sur `GET /api/v1/health:8080`, double exposition TCP `:8080` et UDP `:8443`.
+- **Infrastructure as Code (`infra/terraform/main.tf`)** : déploiement reproductible **Qelya v0.5.0** sur `["eu-west-3", "us-east-1", "ap-northeast-1", "af-south-1"]` avec chiffrement KMS régional, PostgreSQL 16 managé (`qelya_os`) et équilibreur de charge Global Anycast QUIC/HTTP3 (`qelya-anycast`).

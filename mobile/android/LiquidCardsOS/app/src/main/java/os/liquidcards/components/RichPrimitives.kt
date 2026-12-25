@@ -80,6 +80,7 @@ import os.liquidcards.core.PermissionStatus
 import os.liquidcards.core.ProjectMicroActionData
 import os.liquidcards.core.QrPayBadgeData
 import os.liquidcards.core.QuizCardData
+import os.liquidcards.core.QuizCategory
 import os.liquidcards.core.SubscriptionGuardData
 import os.liquidcards.core.TimelineStreamData
 import os.liquidcards.core.WeatherWidgetData
@@ -122,11 +123,30 @@ fun WeatherWidgetCard(
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Text(
-                    text = "${data.city} · ${data.country}",
-                    style = LiquidTokens.TypographyTokens.Eyebrow,
-                    color = LiquidTokens.Colors.TextSecondary
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = "${data.city} · ${data.country}",
+                        style = LiquidTokens.TypographyTokens.Eyebrow,
+                        color = LiquidTokens.Colors.TextSecondary
+                    )
+                    val badgeColor = if (data.isLiveSource) LiquidTokens.Colors.PillarArgent else LiquidTokens.Colors.PillarTemps
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(badgeColor.copy(alpha = 0.16f))
+                            .border(1.dp, badgeColor.copy(alpha = 0.45f), CircleShape)
+                            .padding(horizontal = 7.dp, vertical = 2.dp)
+                    ) {
+                        Text(
+                            text = data.sourceBadge,
+                            style = LiquidTokens.TypographyTokens.MonoTelemetry,
+                            color = badgeColor
+                        )
+                    }
+                }
                 Row(
                     verticalAlignment = Alignment.Bottom,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -146,7 +166,7 @@ fun WeatherWidgetCard(
                 Text(
                     text = data.condition,
                     style = LiquidTokens.TypographyTokens.Body,
-                    color = LiquidTokens.Colors.AccentAction
+                    color = LiquidTokens.Colors.PillarTemps
                 )
             }
 
@@ -188,7 +208,7 @@ fun WeatherWidgetCard(
                     Text(
                         text = "${activeHour.hour} · ${activeHour.tempC}° · Pluie ${activeHour.precipPct} %",
                         style = LiquidTokens.TypographyTokens.Caption,
-                        color = if (activeHour.precipPct >= 40) LiquidTokens.Colors.AccentAction else LiquidTokens.Colors.TextPrimary
+                        color = if (activeHour.precipPct >= 40) LiquidTokens.Colors.PillarTemps else LiquidTokens.Colors.TextPrimary
                     )
                 }
 
@@ -231,21 +251,21 @@ fun WeatherWidgetCard(
                         path = fillPath,
                         brush = Brush.verticalGradient(
                             colors = listOf(
-                                LiquidTokens.Colors.AccentAction.copy(alpha = 0.28f),
+                                LiquidTokens.Colors.PillarTemps.copy(alpha = 0.28f),
                                 Color.Transparent
                             )
                         )
                     )
                     drawPath(
                         path = curvePath,
-                        color = LiquidTokens.Colors.AccentAction,
+                        color = LiquidTokens.Colors.PillarTemps,
                         style = Stroke(width = 2.5.dp.toPx(), cap = StrokeCap.Round)
                     )
 
                     pts.forEachIndexed { idx, pt ->
                         val isSelected = idx == selectedHourIndex
                         drawCircle(
-                            color = if (isSelected) LiquidTokens.Colors.AccentAlert else LiquidTokens.Colors.AccentAction,
+                            color = if (isSelected) LiquidTokens.Colors.AccentAlert else LiquidTokens.Colors.PillarTemps,
                             radius = if (isSelected) 5.dp.toPx() else 3.dp.toPx(),
                             center = pt
                         )
@@ -278,34 +298,47 @@ fun WeatherWidgetCard(
             }
         }
 
-        // 5-Day Temperature Range Bars
+        // 5-Day Temperature Range Bars + Precipitation Strip
         if (data.daily.isNotEmpty()) {
             val globalMin = data.daily.minOf { it.lowC }
             val globalMax = data.daily.maxOf { it.highC }
             val globalSpan = max(1, globalMax - globalMin).toFloat()
 
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("PRÉVISIONS 5 JOURS", style = LiquidTokens.TypographyTokens.Eyebrow, color = LiquidTokens.Colors.TextSecondary)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("PRÉVISIONS 5 JOURS", style = LiquidTokens.TypographyTokens.Eyebrow, color = LiquidTokens.Colors.TextSecondary)
+                    Text("Open-Meteo", style = LiquidTokens.TypographyTokens.MonoTelemetry, color = LiquidTokens.Colors.TextSecondary)
+                }
                 data.daily.forEach { day ->
                     val startFrac = ((day.lowC - globalMin) / globalSpan).coerceIn(0f, 1f)
                     val endFrac = ((day.highC - globalMin) / globalSpan).coerceIn(startFrac + 0.08f, 1f)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.spacedBy(7.dp)
                     ) {
                         Text(
                             text = day.day,
                             style = LiquidTokens.TypographyTokens.Body,
                             color = LiquidTokens.Colors.TextPrimary,
-                            modifier = Modifier.width(42.dp)
+                            modifier = Modifier.width(38.dp)
                         )
-                        WeatherCanvasIcon(iconKind = day.iconKind, size = 22.dp)
+                        WeatherCanvasIcon(iconKind = day.iconKind, size = 21.dp)
+                        Text(
+                            text = "${day.precipPct}%",
+                            style = LiquidTokens.TypographyTokens.MonoTelemetry,
+                            color = if (day.precipPct >= 35) LiquidTokens.Colors.PillarTemps else LiquidTokens.Colors.TextSecondary,
+                            modifier = Modifier.width(30.dp)
+                        )
                         Text(
                             text = "${day.lowC}°",
                             style = LiquidTokens.TypographyTokens.Caption,
                             color = LiquidTokens.Colors.TextSecondary,
-                            modifier = Modifier.width(26.dp)
+                            modifier = Modifier.width(24.dp)
                         )
                         Canvas(
                             modifier = Modifier
@@ -321,7 +354,7 @@ fun WeatherWidgetCard(
                             drawRoundRect(
                                 brush = Brush.horizontalGradient(
                                     colors = listOf(
-                                        LiquidTokens.Colors.AccentAction,
+                                        LiquidTokens.Colors.PillarTemps,
                                         LiquidTokens.Colors.AccentAlert
                                     ),
                                     startX = barLeft,
@@ -521,18 +554,35 @@ fun CalculatorInteractiveCard(
                     "Dont TVA (${nf.format(vatRate)} %) : ${nf.format(vatAmount)} €"
                 )
             }
-            mode.contains("currency") || mode.contains("fx") -> {
-                val eur = sliderValues["amount"] ?: data.sliders.getOrNull(0)?.value ?: 500.0
-                val rate = sliderValues["rate"] ?: data.sliders.getOrNull(1)?.value ?: 164.2
-                val jpy = (eur * rate).roundToInt()
+            mode.contains("currency") || mode.contains("fx") || mode.contains("devise") -> {
+                val eur = sliderValues["amount"] ?: data.sliders.getOrNull(0)?.value ?: 150.0
+                val rate = sliderValues["rate"] ?: data.sliders.getOrNull(1)?.value ?: 1.08
+                val converted = eur * rate
+                val targetUnit = data.unit?.takeIf { it.isNotBlank() } ?: "USD"
                 Triple(
-                    "${nfInt.format(jpy)} ¥",
-                    "JPY",
-                    "${nfInt.format(eur.roundToInt())} € au taux ${nf.format(rate)} ¥"
+                    if (rate > 50.0) "${nfInt.format(converted.roundToInt())} $targetUnit" else "${nf.format(converted)} $targetUnit",
+                    "BCE",
+                    "${nf.format(eur)} € · Taux ${nf.format(rate)}"
                 )
             }
             else -> Triple(data.resultDisplay, data.unit ?: "", data.expression)
         }
+    }
+
+    val isCurrencyMode = remember(data.mode) {
+        val m = data.mode.lowercase(Locale.US)
+        m.contains("currency") || m.contains("fx") || m.contains("devise")
+    }
+    val fxBaseAmount = sliderValues["amount"] ?: data.sliders.firstOrNull()?.value ?: 100.0
+    val fxTableRows = remember(fxBaseAmount) {
+        listOf(
+            Triple("USD", "Dollar US", 1.085),
+            Triple("GBP", "Livre Sterling", 0.842),
+            Triple("CHF", "Franc Suisse", 0.938),
+            Triple("JPY", "Yen Japonais", 164.8),
+            Triple("XOF", "Franc CFA", 655.957),
+            Triple("CAD", "Dollar CA", 1.505)
+        )
     }
 
     Column(
@@ -659,6 +709,94 @@ fun CalculatorInteractiveCard(
             }
         }
 
+        // Live FX Multi-Currency Conversion Table (shown in currency/FX mode or when live FX rates exist)
+        if (isCurrencyMode || data.fxRatesSummary.isNotEmpty()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(LiquidTokens.Colors.CardSurface)
+                    .border(1.dp, LiquidTokens.Colors.CardBorder, RoundedCornerShape(14.dp))
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(data.sourceBadge.uppercase(Locale.FRANCE), style = LiquidTokens.TypographyTokens.Eyebrow, color = LiquidTokens.Colors.TextSecondary)
+                    Text(
+                        text = if (data.isLiveSource) "BCE · En direct" else "Base ${nfInt.format(fxBaseAmount.roundToInt())} €",
+                        style = LiquidTokens.TypographyTokens.MonoTelemetry,
+                        color = LiquidTokens.Colors.AccentFinance
+                    )
+                }
+                if (data.fxRatesSummary.isNotEmpty()) {
+                    data.fxRatesSummary.chunked(2).forEach { pair ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            pair.forEach { (currencyLabel, formattedValue) ->
+                                Column(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(LiquidTokens.Colors.SurfaceInset)
+                                        .border(1.dp, LiquidTokens.Colors.CardBorder, RoundedCornerShape(10.dp))
+                                        .clickable {
+                                            clipboard.setText(AnnotatedString(formattedValue))
+                                            copied = true
+                                        }
+                                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    Text(currencyLabel, style = LiquidTokens.TypographyTokens.MonoTelemetry, color = LiquidTokens.Colors.TextSecondary)
+                                    Text(formattedValue, style = LiquidTokens.TypographyTokens.NumericBody, color = LiquidTokens.Colors.TextPrimary)
+                                }
+                            }
+                            if (pair.size == 1) {
+                                Spacer(modifier = Modifier.weight(1f))
+                            }
+                        }
+                    }
+                } else {
+                    fxTableRows.chunked(2).forEach { pair ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            pair.forEach { (code, name, fxRate) ->
+                                val convertedVal = fxBaseAmount * fxRate
+                                val formattedConverted = if (fxRate > 50.0) {
+                                    "${nfInt.format(convertedVal.roundToInt())} $code"
+                                } else {
+                                    "${nf.format(convertedVal)} $code"
+                                }
+                                Column(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(LiquidTokens.Colors.SurfaceInset)
+                                        .border(1.dp, LiquidTokens.Colors.CardBorder, RoundedCornerShape(10.dp))
+                                        .clickable {
+                                            clipboard.setText(AnnotatedString(formattedConverted))
+                                            copied = true
+                                        }
+                                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    Text(name, style = LiquidTokens.TypographyTokens.MonoTelemetry, color = LiquidTokens.Colors.TextSecondary)
+                                    Text(formattedConverted, style = LiquidTokens.TypographyTokens.NumericBody, color = LiquidTokens.Colors.TextPrimary)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         // Expandable Formula Steps
         if (data.formulaSteps.isNotEmpty()) {
             Row(
@@ -698,6 +836,9 @@ fun CalculatorInteractiveCard(
 fun QuizInteractiveCard(
     data: QuizCardData,
     onActionIntent: (String) -> Unit,
+    bestScore: Int = 0,
+    onSelectQuizCategory: ((QuizCategory) -> Unit)? = null,
+    onQuizCompleted: ((score: Int, total: Int, bestStreakInRun: Int) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     if (data.questions.isEmpty()) return
@@ -705,9 +846,9 @@ fun QuizInteractiveCard(
     val isGuided = data.mode.lowercase(Locale.US).contains("guided") ||
         data.questions.all { it.correctOptionId == null }
 
-    var currentIndex by remember(data.topic) { mutableIntStateOf(0) }
-    val answers = remember(data.topic) { mutableStateMapOf<String, String>() }
-    var finished by remember(data.topic) { mutableStateOf(false) }
+    var currentIndex by remember(data.topic, data.categoryId) { mutableIntStateOf(0) }
+    val answers = remember(data.topic, data.categoryId) { mutableStateMapOf<String, String>() }
+    var finished by remember(data.topic, data.categoryId) { mutableStateOf(false) }
 
     val total = data.questions.size
     val currentQuestion = data.questions[currentIndex.coerceIn(0, total - 1)]
@@ -716,7 +857,26 @@ fun QuizInteractiveCard(
         val p = answers[q.id]
         p != null && q.correctOptionId != null && p == q.correctOptionId
     }
+    var streak = 0
+    var maxStreakInRun = 0
+    for (q in data.questions) {
+        val p = answers[q.id] ?: break
+        if (q.correctOptionId != null && p == q.correctOptionId) {
+            streak += 1
+            if (streak > maxStreakInRun) maxStreakInRun = streak
+        } else {
+            streak = 0
+        }
+    }
     val scoreRatio = if (total > 0) correctCount.toFloat() / total.toFloat() else 0f
+
+    val categories = data.availableCategories.ifEmpty { QuizCategory.entries }
+
+    androidx.compose.runtime.LaunchedEffect(finished) {
+        if (finished && !isGuided) {
+            onQuizCompleted?.invoke(correctCount, total, maxStreakInRun)
+        }
+    }
 
     Column(
         modifier = modifier
@@ -727,7 +887,49 @@ fun QuizInteractiveCard(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // Progress Bar
+        // 5-Category Quick Selector Row (quiz mode only)
+        if (!isGuided) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                categories.forEach { category ->
+                    val isCurrentTopic = data.categoryId.equals(category.id, ignoreCase = true) ||
+                        data.topic.contains(category.label.substringBefore(" "), ignoreCase = true)
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(
+                                if (isCurrentTopic) LiquidTokens.Colors.PillarProjets.copy(alpha = 0.20f)
+                                else LiquidTokens.Colors.CardSurface
+                            )
+                            .border(
+                                1.dp,
+                                if (isCurrentTopic) LiquidTokens.Colors.PillarProjets else LiquidTokens.Colors.CardBorder,
+                                CircleShape
+                            )
+                            .clickable {
+                                if (onSelectQuizCategory != null) {
+                                    onSelectQuizCategory(category)
+                                } else {
+                                    onActionIntent("quiz ${category.label}")
+                                }
+                            }
+                            .padding(horizontal = 10.dp, vertical = 5.dp)
+                    ) {
+                        Text(
+                            text = "${category.emoji} ${category.label}",
+                            style = LiquidTokens.TypographyTokens.MonoTelemetry,
+                            color = if (isCurrentTopic) LiquidTokens.Colors.TextPrimary else LiquidTokens.Colors.TextSecondary
+                        )
+                    }
+                }
+            }
+        }
+
+        // Progress Bar + Live Streak / Record Badge
         val progress = if (finished) 1f else (currentIndex + 1).toFloat() / total.toFloat()
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -737,13 +939,33 @@ fun QuizInteractiveCard(
             Text(
                 text = if (isGuided) "CHOIX GUIDÉ" else "QUIZ INTERACTIF",
                 style = LiquidTokens.TypographyTokens.Eyebrow,
-                color = LiquidTokens.Colors.AccentAction
+                color = LiquidTokens.Colors.PillarProjets
             )
-            Text(
-                text = if (finished) "Terminé" else "${currentIndex + 1} / $total",
-                style = LiquidTokens.TypographyTokens.Caption,
-                color = LiquidTokens.Colors.TextSecondary
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                if (!isGuided && (streak > 0 || bestScore > 0)) {
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(LiquidTokens.Colors.AccentFinance.copy(alpha = 0.16f))
+                            .border(1.dp, LiquidTokens.Colors.AccentFinance.copy(alpha = 0.45f), CircleShape)
+                            .padding(horizontal = 7.dp, vertical = 2.dp)
+                    ) {
+                        Text(
+                            text = if (streak > 0) "Série $streak" else "Record $bestScore",
+                            style = LiquidTokens.TypographyTokens.MonoTelemetry,
+                            color = LiquidTokens.Colors.AccentFinance
+                        )
+                    }
+                }
+                Text(
+                    text = if (finished) "Terminé" else "${currentIndex + 1} / $total",
+                    style = LiquidTokens.TypographyTokens.Caption,
+                    color = LiquidTokens.Colors.TextSecondary
+                )
+            }
         }
         Box(
             modifier = Modifier
@@ -757,7 +979,7 @@ fun QuizInteractiveCard(
                     .fillMaxWidth(progress)
                     .height(5.dp)
                     .clip(CircleShape)
-                    .background(LiquidTokens.Colors.AccentAction)
+                    .background(LiquidTokens.Colors.PillarProjets)
             )
         }
 
@@ -1029,20 +1251,76 @@ fun KnowledgeEditorialCard(
                 )
             }
 
+            val isLiveWiki = data.isLiveSource ||
+                data.sources.any { it.title.contains("Wikip", ignoreCase = true) || it.domain.contains("wikipedia", ignoreCase = true) }
+            val monogram = remember(data.entityTitle) {
+                data.entityTitle.split(" ")
+                    .mapNotNull { it.firstOrNull()?.uppercaseChar()?.toString() }
+                    .take(2)
+                    .joinToString("")
+                    .ifBlank { "Q" }
+            }
+
             Column(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(16.dp),
                 verticalArrangement = Arrangement.SpaceBetween
             ) {
-                Box(
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .background(LiquidTokens.Colors.CanvasBackground.copy(alpha = 0.78f))
-                        .border(1.dp, LiquidTokens.Colors.CardBorder, CircleShape)
-                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(data.categoryBadge, style = LiquidTokens.TypographyTokens.Eyebrow, color = LiquidTokens.Colors.AccentAction)
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(LiquidTokens.Colors.CanvasBackground.copy(alpha = 0.80f))
+                                .border(1.dp, LiquidTokens.Colors.CardBorder, CircleShape)
+                                .padding(horizontal = 10.dp, vertical = 4.dp)
+                        ) {
+                            Text(data.categoryBadge, style = LiquidTokens.TypographyTokens.Eyebrow, color = LiquidTokens.Colors.AccentAction)
+                        }
+                        if (isLiveWiki) {
+                            Row(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(LiquidTokens.Colors.AccentFinance.copy(alpha = 0.18f))
+                                    .border(1.dp, LiquidTokens.Colors.AccentFinance.copy(alpha = 0.5f), CircleShape)
+                                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(6.dp)
+                                        .clip(CircleShape)
+                                        .background(LiquidTokens.Colors.AccentFinance)
+                                )
+                                Text(data.sourceBadge, style = LiquidTokens.TypographyTokens.MonoTelemetry, color = LiquidTokens.Colors.AccentFinance)
+                            }
+                        }
+                    }
+
+                    // Visual Entity Crest Medallion
+                    Box(
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(LiquidTokens.Colors.CanvasBackground.copy(alpha = 0.78f))
+                            .border(1.dp, LiquidTokens.Colors.AccentAction.copy(alpha = 0.55f), RoundedCornerShape(12.dp)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = monogram,
+                            style = LiquidTokens.TypographyTokens.Headline,
+                            color = LiquidTokens.Colors.TextPrimary
+                        )
+                    }
                 }
 
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {

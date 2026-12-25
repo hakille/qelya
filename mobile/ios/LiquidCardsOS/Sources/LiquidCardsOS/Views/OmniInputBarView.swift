@@ -1,57 +1,99 @@
 import SwiftUI
 import UIKit
 
-/// Layer C — Bottom Thumb Zone Omni-Input Bar.
-/// Three zero-friction consumer entry points:
-/// 1. Silent French Telegraphic Text + Quick Suggestion Chips
-/// 2. L'Œil Camera Vision (tap to open live viewfinder sheet, or hold to scan instantly)
-/// 3. Direct Voice Mutation (press-and-hold live mutation on active card)
+/// Layer C — Bottom Thumb Zone Omni-Input Bar (Qelya v0.5.0).
+/// Three zero-friction consumer entry points + 1-tap quick-intent chips:
+/// 1. 1-Tap Quick-Intent Chips (`Météo`, `Calcul`, `Savoir`, `Quiz`, `Routines`, `Historique`)
+/// 2. Silent French Telegraphic Text (`"Dis Qelya… météo, calcul, savoir"`)
+/// 3. L'Œil Camera Vision (tap to open live viewfinder sheet, or hold to scan instantly)
+/// 4. Native French Speech Dictation (`QelyaSpeechDictationController` with simulator fallback)
 public struct OmniInputBarView: View {
+    private struct QuickChipSpec: Identifiable {
+        let id: String
+        let label: String
+        let icon: String
+        let accent: Color
+        let badgeCount: Int
+        let action: () -> Void
+    }
+
     @Bindable var store: LiquidCoreStore
     @FocusState private var isTextFieldFocused: Bool
-
-    private let quickSuggestions: [(label: String, query: String)] = [
-        ("Météo Paris", "météo paris"),
-        ("Prêt immo", "simulateur prêt"),
-        ("Quiz Tokyo", "quiz tokyo"),
-        ("Partager note", "partager addition 84€"),
-        ("Vols Tokyo", "vols paris tokyo")
-    ]
+    @State private var speechController = QelyaSpeechDictationController()
 
     public init(store: LiquidCoreStore) {
         self.store = store
     }
 
+    private var quickChips: [QuickChipSpec] {
+        [
+            QuickChipSpec(
+                id: "meteo",
+                label: "Météo",
+                icon: "cloud.sun.fill",
+                accent: LiquidTokens.Colors.accentCyan,
+                badgeCount: 0
+            ) {
+                isTextFieldFocused = false
+                Task { await store.submitTelegraphicIntent("météo paris") }
+            },
+            QuickChipSpec(
+                id: "calcul",
+                label: "Calcul",
+                icon: "function",
+                accent: LiquidTokens.Colors.accentFinance,
+                badgeCount: 0
+            ) {
+                isTextFieldFocused = false
+                Task { await store.submitTelegraphicIntent("250 EUR en USD") }
+            },
+            QuickChipSpec(
+                id: "savoir",
+                label: "Savoir",
+                icon: "book.closed.fill",
+                accent: LiquidTokens.Colors.accentAction,
+                badgeCount: 0
+            ) {
+                isTextFieldFocused = false
+                Task { await store.submitTelegraphicIntent("savoir Tokyo") }
+            },
+            QuickChipSpec(
+                id: "quiz",
+                label: "Quiz",
+                icon: "sparkles",
+                accent: LiquidTokens.Colors.accentAlert,
+                badgeCount: store.quizStreak
+            ) {
+                isTextFieldFocused = false
+                Task { await store.submitTelegraphicIntent("quiz tokyo") }
+            },
+            QuickChipSpec(
+                id: "routines",
+                label: "Routines",
+                icon: "repeat",
+                accent: LiquidTokens.Colors.accentFinance,
+                badgeCount: 0
+            ) {
+                isTextFieldFocused = false
+                store.openRoutinesCenter()
+            },
+            QuickChipSpec(
+                id: "historique",
+                label: "Historique",
+                icon: "clock.arrow.circlepath",
+                accent: LiquidTokens.Colors.accentAction,
+                badgeCount: store.pinnedCardsCount
+            ) {
+                isTextFieldFocused = false
+                store.showCardHistorySheet = true
+            }
+        ]
+    }
+
     public var body: some View {
         VStack(spacing: 8) {
-            // Contextual Quick Suggestions when typing
-            if isTextFieldFocused && store.omniQueryText.isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 7) {
-                        ForEach(quickSuggestions, id: \.label) { item in
-                            Button {
-                                LiquidTokens.Haptics.light()
-                                isTextFieldFocused = false
-                                Task { await store.submitTelegraphicIntent(item.query) }
-                            } label: {
-                                Text(item.label)
-                                    .font(LiquidTokens.Typography.caption.weight(.semibold))
-                                    .foregroundStyle(LiquidTokens.Colors.textPrimary)
-                                    .padding(.horizontal, 11)
-                                    .padding(.vertical, 6)
-                                    .background(Capsule().fill(LiquidTokens.Colors.cardSurface))
-                                    .overlay(Capsule().strokeBorder(LiquidTokens.Colors.cardBorder, lineWidth: 1))
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                    .padding(.horizontal, 16)
-                }
-                .transition(.move(edge: .bottom).combined(with: .opacity))
-            }
-
-            // Active Multimodal Hold Status Pill
-            if store.isVisionHolding || store.isVoiceHolding {
+            // Active Multimodal Status Pill (Vision Hold or Live Speech Dictation)
+            if store.isVisionHolding || speechController.isListening {
                 HStack(spacing: 8) {
                     Circle()
                         .fill(
@@ -61,17 +103,26 @@ public struct OmniInputBarView: View {
                         )
                         .frame(width: 8, height: 8)
 
-                    Text(
-                        store.isVisionHolding
-                            ? "L'Œil actif — relâchez pour analyser l'étiquette"
-                            : (store.ephemeralStack.isEmpty
-                                ? "Dis Qelya… — relâchez pour ouvrir la carte"
-                                : "Dis Qelya… — relâchez pour ajuster la carte")
-                    )
-                    .font(LiquidTokens.Typography.caption.weight(.semibold))
-                    .foregroundStyle(LiquidTokens.Colors.textPrimary)
+                    Text(activeStatusText)
+                        .font(LiquidTokens.Typography.caption.weight(.semibold))
+                        .foregroundStyle(LiquidTokens.Colors.textPrimary)
+                        .lineLimit(1)
 
                     Spacer()
+
+                    if speechController.isListening {
+                        Button {
+                            LiquidTokens.Haptics.light()
+                            speechController.stopListening()
+                            store.isVoiceHolding = false
+                            store.activeInputMode = .telegraphicText
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.system(size: 16))
+                                .foregroundStyle(LiquidTokens.Colors.textSecondary)
+                        }
+                        .buttonStyle(.plain)
+                    }
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 9)
@@ -83,6 +134,41 @@ public struct OmniInputBarView: View {
                 )
                 .padding(.horizontal, 16)
                 .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+
+            // 1-Tap Quick-Intent Chips (`Météo`, `Calcul`, `Savoir`, `Quiz`, `Routines`, `Historique`)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 7) {
+                    ForEach(quickChips) { chip in
+                        Button {
+                            LiquidTokens.Haptics.light()
+                            chip.action()
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: chip.icon)
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundStyle(chip.accent)
+                                Text(chip.label)
+                                    .font(LiquidTokens.Typography.caption.weight(.semibold))
+                                    .foregroundStyle(LiquidTokens.Colors.textPrimary)
+                                if chip.badgeCount > 0 {
+                                    Text("\(chip.badgeCount)")
+                                        .font(.system(size: 9, weight: .bold).monospacedDigit())
+                                        .foregroundStyle(LiquidTokens.Colors.canvasBackground)
+                                        .padding(.horizontal, 5)
+                                        .padding(.vertical, 1)
+                                        .background(Capsule().fill(chip.accent))
+                                }
+                            }
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 6)
+                            .background(Capsule().fill(LiquidTokens.Colors.cardSurface.opacity(0.94)))
+                            .overlay(Capsule().strokeBorder(LiquidTokens.Colors.cardBorder, lineWidth: 1))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 16)
             }
 
             // Primary Bottom Thumb Capsule
@@ -145,15 +231,16 @@ public struct OmniInputBarView: View {
                 }
                 .accessibilityLabel("L'Œil. Touchez pour ouvrir le viseur ou maintenez pour scanner.")
 
-                // Silent Telegraphic Text Field
+                // Silent Telegraphic Text Field with Concise Non-Truncating Placeholder
                 HStack(spacing: 6) {
                     TextField(
                         "",
                         text: $store.omniQueryText,
-                        prompt: Text("Demandez à Qelya…")
+                        prompt: Text("Dis Qelya… météo, calcul, savoir")
+                            .font(.system(size: 13.5, weight: .regular))
                             .foregroundStyle(LiquidTokens.Colors.textSecondary)
                     )
-                    .font(LiquidTokens.Typography.body)
+                    .font(.system(size: 13.5, weight: .regular))
                     .foregroundStyle(LiquidTokens.Colors.textPrimary)
                     .tint(LiquidTokens.Colors.accentAction)
                     .focused($isTextFieldFocused)
@@ -186,64 +273,74 @@ public struct OmniInputBarView: View {
                     )
                 )
 
-                // Direct Voice Mutation Hold Trigger
-                Image(systemName: "waveform")
-                    .font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(
-                        store.isVoiceHolding
-                            ? LiquidTokens.Colors.canvasBackground
-                            : LiquidTokens.Colors.accentAction
-                    )
-                    .frame(width: 42, height: 42)
-                    .background(
-                        Circle().fill(
-                            store.isVoiceHolding
-                                ? LiquidTokens.Colors.accentAction
-                                : LiquidTokens.Colors.cardElevated
-                        )
-                    )
-                    .overlay(
-                        Circle().strokeBorder(
-                            store.isVoiceHolding
-                                ? LiquidTokens.Colors.accentAction
-                                : LiquidTokens.Colors.cardBorder,
-                            lineWidth: 1
-                        )
-                    )
-                    .gesture(
-                        DragGesture(minimumDistance: 0)
-                            .onChanged { _ in
-                                if !store.isVoiceHolding {
-                                    withAnimation(LiquidTokens.Motion.microTap) {
-                                        store.isVoiceHolding = true
-                                        store.activeInputMode = .voiceMutationHold
-                                    }
-                                    LiquidTokens.Haptics.medium()
-                                }
+                // French Speech Dictation Trigger (`SFSpeechRecognizer` + `AVAudioEngine`)
+                Button {
+                    LiquidTokens.Haptics.medium()
+                    isTextFieldFocused = false
+                    let fallback = store.ephemeralStack.isEmpty
+                        ? "Météo Paris aujourd'hui"
+                        : "Partager à parts égales"
+                    speechController.toggleListening(fallbackHint: fallback) { transcript in
+                        store.isVoiceHolding = false
+                        store.activeInputMode = .telegraphicText
+                        Task {
+                            if store.ephemeralStack.isEmpty {
+                                await store.submitTelegraphicIntent(transcript)
+                            } else {
+                                await store.triggerVoiceMutation(transcript: transcript)
                             }
-                            .onEnded { _ in
-                                if store.isVoiceHolding {
-                                    withAnimation(LiquidTokens.Motion.microTap) {
-                                        store.isVoiceHolding = false
-                                        store.activeInputMode = .telegraphicText
-                                    }
-                                    LiquidTokens.Haptics.rigid()
-                                    let transcript = store.ephemeralStack.isEmpty
-                                        ? "déjeuner marais sous 16 euros"
-                                        : "partager à parts égales"
-                                    Task {
-                                        await store.triggerVoiceMutation(transcript: transcript)
-                                    }
-                                }
-                            }
-                    )
-                    .accessibilityLabel("Commande vocale. Maintenez appuyé pour parler.")
+                        }
+                    }
+                    withAnimation(LiquidTokens.Motion.microTap) {
+                        store.isVoiceHolding = speechController.isListening
+                        store.activeInputMode = speechController.isListening ? .voiceMutationHold : .telegraphicText
+                    }
+                } label: {
+                    Image(systemName: speechController.isListening ? "waveform.circle.fill" : "mic.fill")
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(
+                            speechController.isListening
+                                ? LiquidTokens.Colors.canvasBackground
+                                : LiquidTokens.Colors.accentAction
+                        )
+                        .frame(width: 42, height: 42)
+                        .background(
+                            Circle().fill(
+                                speechController.isListening
+                                    ? LiquidTokens.Colors.accentAction
+                                    : LiquidTokens.Colors.cardElevated
+                            )
+                        )
+                        .overlay(
+                            Circle().strokeBorder(
+                                speechController.isListening
+                                    ? LiquidTokens.Colors.accentAction
+                                    : LiquidTokens.Colors.cardBorder,
+                                lineWidth: 1
+                            )
+                        )
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Dictée vocale française. Touchez pour parler à Qelya.")
             }
             .padding(.horizontal, 12)
             .frame(height: LiquidTokens.Layout.omniBarHeight)
             .liquidCardSurface(cornerRadius: 30)
             .padding(.horizontal, 16)
         }
+        .onDisappear {
+            speechController.stopListening()
+        }
+    }
+
+    private var activeStatusText: String {
+        if store.isVisionHolding {
+            return "L'Œil actif — relâchez pour analyser"
+        }
+        if !speechController.liveTranscript.isEmpty {
+            return "« \(speechController.liveTranscript) »"
+        }
+        return speechController.statusHint
     }
 
     private func submitQuery() {

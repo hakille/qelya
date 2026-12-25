@@ -17,40 +17,63 @@ public struct MasterDeckView: View {
 
     public var body: some View {
         VStack(spacing: 10) {
-            // Minimal Spatial Deck Header + Consumer Hub Triggers
-            HStack(spacing: 6) {
-                ForEach(MasterCardKind.allCases) { kind in
-                    let isActive = store.activeMasterCard == kind
-                    Button {
-                        LiquidTokens.Haptics.light()
-                        withAnimation(LiquidTokens.Motion.masterSnap) {
-                            store.activeMasterCard = kind
-                            scrolledCardId = kind
-                        }
-                    } label: {
-                        HStack(spacing: 5) {
-                            Circle()
-                                .fill(isActive ? deckAccent(for: kind) : LiquidTokens.Colors.cardBorder)
-                                .frame(width: 6, height: 6)
-                            if isActive {
-                                Text(kind.title)
-                                    .font(LiquidTokens.Typography.caption.weight(.semibold))
-                                    .foregroundStyle(LiquidTokens.Colors.textPrimary)
-                            }
-                        }
-                        .padding(.horizontal, isActive ? 11 : 7)
-                        .padding(.vertical, 6)
-                        .background(
-                            Capsule().fill(isActive ? LiquidTokens.Colors.cardSurface : Color.clear)
-                        )
+            // Minimal Spatial Deck Header + Native Qelya Concept A Emblem + Consumer Hub Triggers
+            HStack(spacing: 7) {
+                Button {
+                    LiquidTokens.Haptics.light()
+                    withAnimation(LiquidTokens.Motion.masterSnap) {
+                        store.activeMasterCard = .vaultPay
+                        scrolledCardId = .vaultPay
+                    }
+                } label: {
+                    QelyaMarkView(size: 22)
+                        .frame(width: 32, height: 32)
+                        .background(Circle().fill(LiquidTokens.Colors.cardSurface))
                         .overlay(
-                            Capsule().strokeBorder(
-                                isActive ? LiquidTokens.Colors.cardBorder : Color.clear,
-                                lineWidth: LiquidTokens.Layout.borderWidth
+                            Circle().strokeBorder(
+                                LiquidTokens.Colors.auroraTint(for: store.activeMasterCard).opacity(0.45),
+                                lineWidth: 1
                             )
                         )
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Qelya")
+
+                HStack(spacing: 5) {
+                    ForEach(MasterCardKind.allCases) { kind in
+                        let isActive = store.activeMasterCard == kind
+                        let accent = deckAccent(for: kind)
+                        Button {
+                            LiquidTokens.Haptics.light()
+                            withAnimation(LiquidTokens.Motion.masterSnap) {
+                                store.activeMasterCard = kind
+                                scrolledCardId = kind
+                            }
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: kind.iconName)
+                                    .font(.system(size: isActive ? 10 : 11, weight: .semibold))
+                                    .foregroundStyle(isActive ? accent : LiquidTokens.Colors.textSecondary.opacity(0.75))
+                                if isActive {
+                                    Text(kind.title)
+                                        .font(LiquidTokens.Typography.caption.weight(.semibold))
+                                        .foregroundStyle(LiquidTokens.Colors.textPrimary)
+                                }
+                            }
+                            .padding(.horizontal, isActive ? 10 : 7)
+                            .padding(.vertical, 6)
+                            .background(
+                                Capsule().fill(isActive ? LiquidTokens.Colors.cardSurface : Color.clear)
+                            )
+                            .overlay(
+                                Capsule().strokeBorder(
+                                    isActive ? accent.opacity(0.55) : Color.clear,
+                                    lineWidth: LiquidTokens.Layout.borderWidth
+                                )
+                            )
+                        }
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
                 }
 
                 Spacer(minLength: 4)
@@ -72,7 +95,7 @@ public struct MasterDeckView: View {
                         badgeCount: store.pendingPermissionCount,
                         accessibilityLabel: "Autonomie IA"
                     ) {
-                        store.showAutonomySheet = true
+                        store.openAutonomyCenter()
                     }
 
                     hubIconButton(
@@ -87,7 +110,7 @@ public struct MasterDeckView: View {
             }
             .padding(.horizontal, 16)
 
-            // 4-Card Horizontal Physics-Snapping ScrollView
+            // 4-Card Horizontal Physics-Snapping ScrollView with Smooth Bottom Fade Mask
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHStack(spacing: 14) {
                     VaultPayMasterCard(store: store)
@@ -111,6 +134,17 @@ public struct MasterDeckView: View {
             .contentMargins(.horizontal, 16, for: .scrollContent)
             .scrollTargetBehavior(.viewAligned)
             .scrollPosition(id: $scrolledCardId)
+            .mask(
+                LinearGradient(
+                    gradient: Gradient(stops: [
+                        .init(color: .black, location: 0.0),
+                        .init(color: .black, location: 0.90),
+                        .init(color: .clear, location: 1.0)
+                    ]),
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+            )
             .onChange(of: scrolledCardId) { _, newValue in
                 if let newValue, store.activeMasterCard != newValue {
                     withAnimation(LiquidTokens.Motion.masterSnap) {
@@ -156,12 +190,7 @@ public struct MasterDeckView: View {
     }
 
     private func deckAccent(for kind: MasterCardKind) -> Color {
-        switch kind {
-        case .vaultPay: return LiquidTokens.Colors.accentFinance
-        case .livingTimeline: return LiquidTokens.Colors.accentAlert
-        case .executionDeck: return LiquidTokens.Colors.accentAction
-        case .spatialRadar: return LiquidTokens.Colors.accentAction
-        }
+        LiquidTokens.Colors.auroraTint(for: kind)
     }
 }
 
@@ -190,6 +219,13 @@ private struct VaultPayMasterCard: View {
                     progress: store.vaultState.budgetPaceProgress
                 )
 
+                // Compact 7-Day Spending Sparkline (`Canvas`)
+                SpendingSparklineCardView(
+                    points: store.weeklySpendingPoints(),
+                    currency: store.vaultState.currency,
+                    frozenSavingsMinor: store.frozenSubscriptionsMonthlyMinor
+                )
+
                 // Interactive 3D-Tilting OLED Titanium Virtual Card
                 TitaniumVirtualCardView(
                     maskedNumber: store.vaultState.activeSingleUseCardMask,
@@ -197,6 +233,9 @@ private struct VaultPayMasterCard: View {
                     isFrozen: store.vaultState.primaryCardFrozen,
                     onToggleFreeze: {
                         store.togglePrimaryCardFreeze()
+                    },
+                    onCopiedPan: {
+                        store.showToast("Numéro de carte copié")
                     }
                 )
 
@@ -469,16 +508,18 @@ private struct ArcGaugeShape: Shape {
     }
 }
 
-/// Interactive 3D-Tilting OLED Titanium Virtual Card (`rotation3DEffect` + Specular Sheen + Frost Freeze Overlay).
+/// Interactive 3D-Tilting OLED Titanium Virtual Card (`rotation3DEffect` + Specular Sheen + Tap-to-Reveal PAN/CVV + Frost Freeze Overlay).
 private struct TitaniumVirtualCardView: View {
     let maskedNumber: String
     let holderName: String
     let isFrozen: Bool
     let onToggleFreeze: () -> Void
+    let onCopiedPan: () -> Void
 
     @State private var tiltX: Double = 0
     @State private var tiltY: Double = 0
     @State private var revealNumber: Bool = false
+    @State private var copiedPan: Bool = false
 
     var body: some View {
         ZStack {
@@ -512,15 +553,16 @@ private struct TitaniumVirtualCardView: View {
                 )
 
             // Card Content
-            VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 12) {
                 HStack {
                     HStack(spacing: 6) {
-                        Image(systemName: "wave.3.right")
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(LiquidTokens.Colors.accentAction)
-                        Text("QELYA • CARTE VIRTUELLE")
+                        QelyaMarkView(size: 18)
+                        Text("QELYA • TITANE")
                             .font(LiquidTokens.Typography.eyebrow)
                             .foregroundStyle(LiquidTokens.Colors.textPrimary)
+                        Image(systemName: "wave.3.right")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(LiquidTokens.Colors.accentAction)
                     }
                     Spacer()
                     Text(isFrozen ? "GELÉE" : "ACTIVE")
@@ -531,9 +573,24 @@ private struct TitaniumVirtualCardView: View {
                         .background(Capsule().fill(LiquidTokens.Colors.canvasBackground.opacity(0.8)))
                 }
 
-                Text(revealNumber ? "4532  8910  4421  7741" : maskedNumber)
-                    .font(.system(size: 18, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(LiquidTokens.Colors.textPrimary)
+                // Tap-to-reveal Masked PAN & CVV with haptic feedback
+                Button {
+                    LiquidTokens.Haptics.medium()
+                    withAnimation(LiquidTokens.Motion.microTap) {
+                        revealNumber.toggle()
+                    }
+                } label: {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(revealNumber ? "4532  8910  4421  7741" : maskedNumber)
+                            .font(.system(size: 18, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(LiquidTokens.Colors.textPrimary)
+                            .contentTransition(.numericText())
+                        Text(revealNumber ? "Toucher pour masquer" : "Toucher pour révéler numéro & CVV")
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(LiquidTokens.Colors.accentAction.opacity(0.85))
+                    }
+                }
+                .buttonStyle(.plain)
 
                 HStack(alignment: .bottom) {
                     VStack(alignment: .leading, spacing: 2) {
@@ -542,15 +599,38 @@ private struct TitaniumVirtualCardView: View {
                             .foregroundStyle(LiquidTokens.Colors.textSecondary)
                         Text("EXP 09/29 • CVV \(revealNumber ? "418" : "•••")")
                             .font(LiquidTokens.Typography.monoLabel)
-                            .foregroundStyle(LiquidTokens.Colors.textSecondary)
+                            .foregroundStyle(revealNumber ? LiquidTokens.Colors.accentFinance : LiquidTokens.Colors.textSecondary)
                     }
 
                     Spacer()
 
                     HStack(spacing: 8) {
+                        if revealNumber {
+                            Button {
+                                UIPasteboard.general.string = "4532891044217741"
+                                LiquidTokens.Haptics.success()
+                                copiedPan = true
+                                onCopiedPan()
+                                Task { @MainActor in
+                                    try? await Task.sleep(for: .seconds(1.8))
+                                    copiedPan = false
+                                }
+                            } label: {
+                                Image(systemName: copiedPan ? "checkmark" : "doc.on.doc")
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundStyle(copiedPan ? LiquidTokens.Colors.accentFinance : LiquidTokens.Colors.textPrimary)
+                                    .frame(width: 30, height: 30)
+                                    .background(Circle().fill(LiquidTokens.Colors.canvasBackground.opacity(0.75)))
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Copier le numéro de carte")
+                        }
+
                         Button {
-                            LiquidTokens.Haptics.light()
-                            revealNumber.toggle()
+                            LiquidTokens.Haptics.medium()
+                            withAnimation(LiquidTokens.Motion.microTap) {
+                                revealNumber.toggle()
+                            }
                         } label: {
                             Image(systemName: revealNumber ? "eye.slash.fill" : "eye.fill")
                                 .font(.system(size: 12, weight: .semibold))
@@ -559,6 +639,7 @@ private struct TitaniumVirtualCardView: View {
                                 .background(Circle().fill(LiquidTokens.Colors.canvasBackground.opacity(0.75)))
                         }
                         .buttonStyle(.plain)
+                        .accessibilityLabel(revealNumber ? "Masquer les chiffres" : "Révéler les chiffres")
 
                         Button(action: onToggleFreeze) {
                             Image(systemName: isFrozen ? "flame.fill" : "snowflake")
@@ -568,6 +649,7 @@ private struct TitaniumVirtualCardView: View {
                                 .background(Circle().fill(LiquidTokens.Colors.canvasBackground.opacity(0.75)))
                         }
                         .buttonStyle(.plain)
+                        .accessibilityLabel(isFrozen ? "Réactiver la carte" : "Geler la carte")
                     }
                 }
             }
@@ -592,7 +674,7 @@ private struct TitaniumVirtualCardView: View {
                     .allowsHitTesting(false)
             }
         }
-        .frame(height: 158)
+        .frame(height: 164)
         .overlay(
             RoundedRectangle(cornerRadius: 20, style: .continuous)
                 .strokeBorder(

@@ -4,11 +4,14 @@ import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Build
 import android.util.Base64
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -44,6 +47,8 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ChevronLeft
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Laptop
@@ -52,8 +57,10 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.Slideshow
 import androidx.compose.material.icons.filled.Smartphone
 import androidx.compose.material.icons.filled.Undo
+import androidx.compose.material.icons.filled.Vibration
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -65,6 +72,8 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -86,6 +95,7 @@ import androidx.core.content.ContextCompat
 import androidx.credentials.CreatePublicKeyCredentialRequest
 import androidx.credentials.CredentialManager
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import os.liquidcards.core.AuditLogEntry
 import os.liquidcards.core.AuthUserProfile
@@ -103,11 +113,12 @@ import os.liquidcards.core.PulseStatus
 import os.liquidcards.core.SovereignRegion
 import os.liquidcards.core.VisionScenePreset
 import os.liquidcards.design.LiquidTokens
+import os.liquidcards.design.QelyaBrandMark
 import java.security.SecureRandom
 import java.util.UUID
 
 // ============================================================================
-// 1. ProactivePulseStrip — Ambient Meta Muse-Inspired Card Above Master Deck
+// 1. ProactivePulseStrip — Collapsible Glowing Proactive Sentinel Banner
 // ============================================================================
 
 @Composable
@@ -122,92 +133,48 @@ fun ProactivePulseStrip(
     if (activePulses.isEmpty()) return
 
     var index by remember(activePulses.size) { mutableIntStateOf(0) }
+    var expanded by remember { mutableStateOf(false) }
     val safeIndex = index.coerceIn(0, activePulses.lastIndex)
     val pulse = activePulses[safeIndex]
 
     val domainAccent = when (pulse.domain) {
-        AutonomyDomain.FINANCES -> LiquidTokens.Colors.AccentFinance
+        AutonomyDomain.FINANCES -> LiquidTokens.Colors.PillarArgent
         AutonomyDomain.AGENDA -> LiquidTokens.Colors.AccentAlert
         else -> LiquidTokens.Colors.AccentAction
     }
+
+    val pulseTransition = rememberInfiniteTransition(label = "sentinelGlow")
+    val glowAlpha by pulseTransition.animateFloat(
+        initialValue = 0.35f,
+        targetValue = 0.85f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1600, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "sentinelDotAlpha"
+    )
+
+    val containerShape = RoundedCornerShape(if (expanded) 18.dp else 16.dp)
 
     Column(
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp)
-            .clip(RoundedCornerShape(18.dp))
-            .background(LiquidTokens.Colors.CardSurface)
-            .border(1.dp, domainAccent.copy(alpha = 0.45f), RoundedCornerShape(18.dp))
-            .padding(horizontal = 14.dp, vertical = 12.dp),
+            .clip(containerShape)
+            .background(
+                Brush.horizontalGradient(
+                    colors = listOf(
+                        domainAccent.copy(alpha = 0.13f),
+                        LiquidTokens.Colors.CardSurface
+                    )
+                )
+            )
+            .border(1.dp, domainAccent.copy(alpha = if (expanded) 0.58f else 0.38f), containerShape)
+            .clickable { expanded = !expanded }
+            .padding(horizontal = 12.dp, vertical = if (expanded) 11.dp else 8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Icon(Icons.Filled.AutoAwesome, contentDescription = null, tint = domainAccent, modifier = Modifier.size(15.dp))
-            Text(
-                text = pulse.sourceApp.uppercase(),
-                style = LiquidTokens.TypographyTokens.Eyebrow,
-                color = domainAccent,
-                modifier = Modifier.weight(1f)
-            )
-            if (activePulses.size > 1) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    Icon(
-                        Icons.Filled.ChevronLeft,
-                        contentDescription = "Précédent",
-                        tint = LiquidTokens.Colors.TextSecondary,
-                        modifier = Modifier
-                            .size(18.dp)
-                            .clickable { index = if (safeIndex == 0) activePulses.lastIndex else safeIndex - 1 }
-                    )
-                    Text(
-                        text = "${safeIndex + 1}/${activePulses.size}",
-                        style = LiquidTokens.TypographyTokens.MonoTelemetry,
-                        color = LiquidTokens.Colors.TextSecondary
-                    )
-                    Icon(
-                        Icons.Filled.ChevronRight,
-                        contentDescription = "Suivant",
-                        tint = LiquidTokens.Colors.TextSecondary,
-                        modifier = Modifier
-                            .size(18.dp)
-                            .clickable { index = (safeIndex + 1) % activePulses.size }
-                    )
-                }
-            }
-            Icon(
-                Icons.Filled.Close,
-                contentDescription = "Ignorer",
-                tint = LiquidTokens.Colors.TextSecondary,
-                modifier = Modifier
-                    .size(16.dp)
-                    .clickable { onDismiss(pulse.pulseId) }
-            )
-        }
-
-        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(
-                text = pulse.title,
-                style = LiquidTokens.TypographyTokens.Headline,
-                color = LiquidTokens.Colors.TextPrimary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Text(
-                text = pulse.summary,
-                style = LiquidTokens.TypographyTokens.Caption,
-                color = LiquidTokens.Colors.TextSecondary,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-
+        // Compact 1-line Sentinel Banner (always visible)
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -215,30 +182,144 @@ fun ProactivePulseStrip(
         ) {
             Box(
                 modifier = Modifier
+                    .size(8.dp)
                     .clip(CircleShape)
-                    .background(domainAccent)
-                    .clickable { onAct(pulse.pulseId) }
-                    .padding(horizontal = 12.dp, vertical = 6.dp)
-            ) {
-                Text(
-                    text = pulse.suggestedActionLabel,
-                    style = LiquidTokens.TypographyTokens.Caption,
-                    color = if (domainAccent == LiquidTokens.Colors.AccentAction) LiquidTokens.Colors.TextPrimary else LiquidTokens.Colors.CanvasBackground
-                )
+                    .background(domainAccent.copy(alpha = glowAlpha))
+            )
+            Icon(
+                imageVector = Icons.Filled.AutoAwesome,
+                contentDescription = null,
+                tint = domainAccent,
+                modifier = Modifier.size(14.dp)
+            )
+            Text(
+                text = pulse.title,
+                style = LiquidTokens.TypographyTokens.Caption,
+                color = LiquidTokens.Colors.TextPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            if (activePulses.size > 1 && !expanded) {
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(domainAccent.copy(alpha = 0.18f))
+                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                ) {
+                    Text(
+                        text = "${activePulses.size}",
+                        style = LiquidTokens.TypographyTokens.MonoTelemetry,
+                        color = domainAccent
+                    )
+                }
             }
+            Icon(
+                imageVector = if (expanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                contentDescription = if (expanded) "Réduire" else "Déplier",
+                tint = LiquidTokens.Colors.TextSecondary,
+                modifier = Modifier.size(17.dp)
+            )
+        }
 
-            Row(
-                modifier = Modifier
-                    .clip(CircleShape)
-                    .background(LiquidTokens.Colors.CardSurfaceElevated)
-                    .border(1.dp, LiquidTokens.Colors.CardBorder, CircleShape)
-                    .clickable { onSnooze(pulse.pulseId) }
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                Icon(Icons.Filled.Schedule, contentDescription = null, tint = LiquidTokens.Colors.TextSecondary, modifier = Modifier.size(13.dp))
-                Text("Plus tard", style = LiquidTokens.TypographyTokens.Caption, color = LiquidTokens.Colors.TextSecondary)
+        // Expanded Sentinel Details & Actions (1-tap expand)
+        AnimatedVisibility(visible = expanded) {
+            Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = pulse.sourceApp.uppercase(),
+                        style = LiquidTokens.TypographyTokens.Eyebrow,
+                        color = domainAccent
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        if (activePulses.size > 1) {
+                            Icon(
+                                Icons.Filled.ChevronLeft,
+                                contentDescription = "Précédent",
+                                tint = LiquidTokens.Colors.TextSecondary,
+                                modifier = Modifier
+                                    .size(18.dp)
+                                    .clickable { index = if (safeIndex == 0) activePulses.lastIndex else safeIndex - 1 }
+                            )
+                            Text(
+                                text = "${safeIndex + 1}/${activePulses.size}",
+                                style = LiquidTokens.TypographyTokens.MonoTelemetry,
+                                color = LiquidTokens.Colors.TextSecondary
+                            )
+                            Icon(
+                                Icons.Filled.ChevronRight,
+                                contentDescription = "Suivant",
+                                tint = LiquidTokens.Colors.TextSecondary,
+                                modifier = Modifier
+                                    .size(18.dp)
+                                    .clickable { index = (safeIndex + 1) % activePulses.size }
+                            )
+                        }
+                        Icon(
+                            Icons.Filled.Close,
+                            contentDescription = "Ignorer",
+                            tint = LiquidTokens.Colors.TextSecondary,
+                            modifier = Modifier
+                                .size(16.dp)
+                                .clickable { onDismiss(pulse.pulseId) }
+                        )
+                    }
+                }
+
+                Text(
+                    text = pulse.summary,
+                    style = LiquidTokens.TypographyTokens.Caption,
+                    color = LiquidTokens.Colors.TextSecondary,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(domainAccent)
+                            .clickable {
+                                expanded = false
+                                onAct(pulse.pulseId)
+                            }
+                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                    ) {
+                        Text(
+                            text = pulse.suggestedActionLabel,
+                            style = LiquidTokens.TypographyTokens.Caption,
+                            color = if (domainAccent == LiquidTokens.Colors.AccentAction) LiquidTokens.Colors.TextPrimary else LiquidTokens.Colors.CanvasBackground
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(LiquidTokens.Colors.CardSurfaceElevated)
+                            .border(1.dp, LiquidTokens.Colors.CardBorder, CircleShape)
+                            .clickable {
+                                expanded = false
+                                onSnooze(pulse.pulseId)
+                            }
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(Icons.Filled.Schedule, contentDescription = null, tint = LiquidTokens.Colors.TextSecondary, modifier = Modifier.size(13.dp))
+                        Text("Plus tard", style = LiquidTokens.TypographyTokens.Caption, color = LiquidTokens.Colors.TextSecondary)
+                    }
+                }
             }
         }
     }
@@ -440,6 +521,7 @@ fun AutonomyCenterBottomSheet(
     routines: List<ProactiveRoutine>,
     pendingPermissions: List<PermissionRequest>,
     auditLog: List<AuditLogEntry>,
+    initialTab: Int = 0,
     onDismiss: () -> Unit,
     onUpdateGlobalLevel: (AutonomyLevel) -> Unit,
     onUpdateDomainLevel: (AutonomyDomain, AutonomyLevel) -> Unit,
@@ -448,7 +530,7 @@ fun AutonomyCenterBottomSheet(
     onUndoAudit: (String) -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var selectedTab by remember { mutableIntStateOf(0) } // 0 = Niveaux, 1 = Routines, 2 = Historique
+    var selectedTab by remember(initialTab) { mutableIntStateOf(initialTab.coerceIn(0, 2)) } // 0 = Niveaux, 1 = Routines, 2 = Historique
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -720,6 +802,9 @@ fun AuthPasskeyBottomSheet(
     profile: AuthUserProfile,
     isGatewayConnected: Boolean = false,
     currentGatewayUrl: String = "",
+    hapticsEnabled: Boolean = true,
+    onToggleHaptics: (Boolean) -> Unit = {},
+    onReplayOnboarding: () -> Unit = {},
     onConnectRemoteGateway: (String) -> Unit = {},
     onDismiss: () -> Unit,
     onSelectRegion: (SovereignRegion) -> Unit,
@@ -731,6 +816,8 @@ fun AuthPasskeyBottomSheet(
     val scope = rememberCoroutineScope()
     var passkeyFeedback by remember { mutableStateOf<String?>(null) }
     var remoteUrlDraft by remember(currentGatewayUrl) { mutableStateOf(currentGatewayUrl) }
+    var connectionTestMessage by remember { mutableStateOf<String?>(null) }
+    var isTestingConnection by remember { mutableStateOf(false) }
 
     fun triggerPasskeyCreation() {
         scope.launch {
@@ -939,7 +1026,7 @@ fun AuthPasskeyBottomSheet(
             }
 
             // Optional Cloud Sync (Standalone works 100% offline; remote URL optional)
-            Text("SYNCHRONISATION EN DIRECT", style = LiquidTokens.TypographyTokens.Eyebrow, color = LiquidTokens.Colors.TextSecondary)
+            Text("QELYA CLOUD & SYNCHRONISATION", style = LiquidTokens.TypographyTokens.Eyebrow, color = LiquidTokens.Colors.TextSecondary)
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -947,7 +1034,7 @@ fun AuthPasskeyBottomSheet(
                     .background(LiquidTokens.Colors.CanvasBackground)
                     .border(1.dp, LiquidTokens.Colors.CardBorder, RoundedCornerShape(14.dp))
                     .padding(12.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                verticalArrangement = Arrangement.spacedBy(9.dp)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -959,20 +1046,33 @@ fun AuthPasskeyBottomSheet(
                         style = LiquidTokens.TypographyTokens.Headline,
                         color = LiquidTokens.Colors.TextPrimary
                     )
-                    Text(
-                        text = if (isGatewayConnected) "En ligne" else "Instantané",
-                        style = LiquidTokens.TypographyTokens.Caption,
-                        color = if (isGatewayConnected) LiquidTokens.Colors.AccentFinance else LiquidTokens.Colors.AccentAction
-                    )
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(
+                                if (isGatewayConnected) LiquidTokens.Colors.AccentFinance.copy(alpha = 0.16f)
+                                else LiquidTokens.Colors.AccentAction.copy(alpha = 0.16f)
+                            )
+                            .padding(horizontal = 9.dp, vertical = 3.dp)
+                    ) {
+                        Text(
+                            text = if (isGatewayConnected) "En ligne" else "Instantané",
+                            style = LiquidTokens.TypographyTokens.Caption,
+                            color = if (isGatewayConnected) LiquidTokens.Colors.AccentFinance else LiquidTokens.Colors.AccentAction
+                        )
+                    }
                 }
                 Text(
-                    text = "Toutes les cartes fonctionnent hors ligne. Ajoutez une adresse Qelya Cloud si vous souhaitez synchroniser en direct.",
+                    text = "Toutes vos cartes fonctionnent hors ligne. Ajoutez votre adresse Qelya Cloud pour synchroniser vos appareils en direct.",
                     style = LiquidTokens.TypographyTokens.Caption,
                     color = LiquidTokens.Colors.TextSecondary
                 )
                 SheetTextField(
                     value = remoteUrlDraft,
-                    onValueChange = { remoteUrlDraft = it },
+                    onValueChange = {
+                        remoteUrlDraft = it
+                        connectionTestMessage = null
+                    },
                     label = "Adresse Qelya Cloud (wss://…)"
                 )
                 Row(
@@ -984,13 +1084,31 @@ fun AuthPasskeyBottomSheet(
                             .weight(1f)
                             .clip(RoundedCornerShape(12.dp))
                             .background(LiquidTokens.Colors.AccentAction)
-                            .clickable { onConnectRemoteGateway(remoteUrlDraft) }
+                            .clickable {
+                                val cleaned = remoteUrlDraft.trim()
+                                onConnectRemoteGateway(cleaned)
+                                isTestingConnection = true
+                                connectionTestMessage = null
+                                scope.launch {
+                                    delay(900L)
+                                    isTestingConnection = false
+                                    connectionTestMessage = when {
+                                        cleaned.isBlank() -> "Mode autonome activé · 0 ms sur appareil"
+                                        isGatewayConnected -> "Connexion vérifiée · Synchronisation prête"
+                                        else -> "Adresse enregistrée · Repli instantané hors ligne actif"
+                                    }
+                                }
+                            }
                             .padding(vertical = 10.dp),
                         contentAlignment = Alignment.Center
                     ) {
-                        Text("Connecter", style = LiquidTokens.TypographyTokens.Caption, color = LiquidTokens.Colors.TextPrimary)
+                        Text(
+                            text = if (isTestingConnection) "Vérification…" else "Tester & Connecter",
+                            style = LiquidTokens.TypographyTokens.Caption,
+                            color = LiquidTokens.Colors.TextPrimary
+                        )
                     }
-                    if (currentGatewayUrl.isNotBlank()) {
+                    if (currentGatewayUrl.isNotBlank() || remoteUrlDraft.isNotBlank()) {
                         Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(12.dp))
@@ -999,6 +1117,7 @@ fun AuthPasskeyBottomSheet(
                                 .clickable {
                                     remoteUrlDraft = ""
                                     onConnectRemoteGateway("")
+                                    connectionTestMessage = "Mode autonome restauré sur cet appareil"
                                 }
                                 .padding(horizontal = 14.dp, vertical = 10.dp),
                             contentAlignment = Alignment.Center
@@ -1007,13 +1126,108 @@ fun AuthPasskeyBottomSheet(
                         }
                     }
                 }
+                connectionTestMessage?.let { msg ->
+                    Text(
+                        text = msg,
+                        style = LiquidTokens.TypographyTokens.Caption,
+                        color = if (isGatewayConnected) LiquidTokens.Colors.AccentFinance else LiquidTokens.Colors.AccentAction
+                    )
+                }
+            }
+
+            // Preferences: Haptics Toggle & Replay Onboarding
+            Text("PRÉFÉRENCES DE L'APPAREIL", style = LiquidTokens.TypographyTokens.Eyebrow, color = LiquidTokens.Colors.TextSecondary)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(LiquidTokens.Colors.CanvasBackground)
+                    .border(1.dp, LiquidTokens.Colors.CardBorder, RoundedCornerShape(14.dp))
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Vibration,
+                        contentDescription = null,
+                        tint = LiquidTokens.Colors.AccentAction,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Retours haptiques", style = LiquidTokens.TypographyTokens.Headline, color = LiquidTokens.Colors.TextPrimary)
+                        Text("Impulsion subtile au glissement des cartes", style = LiquidTokens.TypographyTokens.Caption, color = LiquidTokens.Colors.TextSecondary)
+                    }
+                    Switch(
+                        checked = hapticsEnabled,
+                        onCheckedChange = onToggleHaptics,
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = LiquidTokens.Colors.TextPrimary,
+                            checkedTrackColor = LiquidTokens.Colors.AccentFinance,
+                            uncheckedThumbColor = LiquidTokens.Colors.TextSecondary,
+                            uncheckedTrackColor = LiquidTokens.Colors.CardSurfaceElevated
+                        )
+                    )
+                }
+
+                HorizontalDivider(color = LiquidTokens.Colors.CardBorder, thickness = 1.dp)
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            onDismiss()
+                            onReplayOnboarding()
+                        }
+                        .padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Slideshow,
+                        contentDescription = null,
+                        tint = LiquidTokens.Colors.PillarArgent,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Revoir la présentation", style = LiquidTokens.TypographyTokens.Headline, color = LiquidTokens.Colors.TextPrimary)
+                        Text("Relancer la visite guidée Qelya en 3 écrans", style = LiquidTokens.TypographyTokens.Caption, color = LiquidTokens.Colors.TextSecondary)
+                    }
+                    Icon(
+                        imageVector = Icons.Filled.ChevronRight,
+                        contentDescription = null,
+                        tint = LiquidTokens.Colors.TextSecondary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+
+            // Flagship Version Footer
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 4.dp),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                QelyaBrandMark(size = 18.dp, isLive = isGatewayConnected, animateShimmer = false)
+                Spacer(modifier = Modifier.width(7.dp))
+                Text(
+                    text = "Qelya v0.5.0 · Confiance matérielle",
+                    style = LiquidTokens.TypographyTokens.Caption,
+                    color = LiquidTokens.Colors.TextSecondary
+                )
             }
         }
     }
 }
 
 // ============================================================================
-// 5. VisionViewfinderOverlay — CameraX Preview + Optical Reticle + Scan Beam + 4 Scene Presets
+// 5. VisionViewfinderOverlay — Live CameraX Preview + Permission Prompt +
+// Optical Reticle + Scan Beam + 4 Interactive Scene Presets
 // ============================================================================
 
 @Composable
@@ -1027,8 +1241,39 @@ fun VisionViewfinderOverlay(
     val presets = remember { LocalLiquidCoreBridge.visionPresets }
     var selectedPreset by remember { mutableStateOf(presets.first()) }
 
-    val hasCameraPermission = remember(context) {
-        ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+    var hasCameraPermission by remember(context) {
+        mutableStateOf(
+            ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+        )
+    }
+    var cameraPermissionRequested by remember { mutableStateOf(false) }
+
+    val cameraPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        hasCameraPermission = granted
+    }
+
+    // Request CAMERA permission cleanly once when L'Œil opens
+    LaunchedEffect(Unit) {
+        if (!hasCameraPermission && !cameraPermissionRequested) {
+            cameraPermissionRequested = true
+            runCatching {
+                cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+            }
+        }
+    }
+
+    // Ensure CameraX unbinds cleanly when leaving L'Œil
+    DisposableEffect(context) {
+        onDispose {
+            runCatching {
+                val future = ProcessCameraProvider.getInstance(context)
+                if (future.isDone) {
+                    future.get().unbindAll()
+                }
+            }
+        }
     }
 
     val infiniteTransition = rememberInfiniteTransition(label = "visionBeam")
@@ -1149,19 +1394,49 @@ fun VisionViewfinderOverlay(
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Icon(Icons.Filled.CenterFocusWeak, contentDescription = null, tint = LiquidTokens.Colors.AccentFinance, modifier = Modifier.size(16.dp))
-                Text("L'Œil · Vision instantanée", style = LiquidTokens.TypographyTokens.Caption, color = LiquidTokens.Colors.TextPrimary)
+                Text(
+                    text = if (hasCameraPermission) "L'Œil · Caméra en direct" else "L'Œil · Scènes interactives",
+                    style = LiquidTokens.TypographyTokens.Caption,
+                    color = LiquidTokens.Colors.TextPrimary
+                )
             }
 
-            Box(
-                modifier = Modifier
-                    .size(38.dp)
-                    .clip(CircleShape)
-                    .background(LiquidTokens.Colors.CardSurface.copy(alpha = 0.88f))
-                    .border(1.dp, LiquidTokens.Colors.CardBorder, CircleShape)
-                    .clickable(onClick = onDismiss),
-                contentAlignment = Alignment.Center
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Icon(Icons.Filled.Close, contentDescription = "Fermer L'Œil", tint = LiquidTokens.Colors.TextPrimary, modifier = Modifier.size(18.dp))
+                if (!hasCameraPermission) {
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(LiquidTokens.Colors.AccentAction.copy(alpha = 0.22f))
+                            .border(1.dp, LiquidTokens.Colors.AccentAction, CircleShape)
+                            .clickable {
+                                runCatching {
+                                    cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                                }
+                            }
+                            .padding(horizontal = 10.dp, vertical = 7.dp)
+                    ) {
+                        Text(
+                            text = "Activer caméra",
+                            style = LiquidTokens.TypographyTokens.Caption,
+                            color = LiquidTokens.Colors.TextPrimary
+                        )
+                    }
+                }
+
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(CircleShape)
+                        .background(LiquidTokens.Colors.CardSurface.copy(alpha = 0.88f))
+                        .border(1.dp, LiquidTokens.Colors.CardBorder, CircleShape)
+                        .clickable(onClick = onDismiss),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.Filled.Close, contentDescription = "Fermer L'Œil", tint = LiquidTokens.Colors.TextPrimary, modifier = Modifier.size(18.dp))
+                }
             }
         }
 

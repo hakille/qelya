@@ -263,6 +263,39 @@ impl AiRouter {
         let wants_tier1_transit = is_tier1_transit_query(&tokens, &norm);
         let has_knowledge_prefix = is_explicit_knowledge_prefix(&norm);
 
+        // Step 0.75: Currency conversion enriched with live Frankfurter ECB FX rates (3s timeout + cached + offline fallback)
+        if !wants_tier1_transit && !has_knowledge_prefix && is_currency_conversion_hint(&tokens) {
+            let fx = liquid_mcp::get_fx_rates();
+            let live_pairs = if fx.live { Some(fx.as_pairs()) } else { None };
+            if let Some((card, matched_rule)) = liquid_core::try_evaluate_calculator_with_rates(
+                trimmed,
+                card_id,
+                live_pairs.as_deref(),
+            ) {
+                let init_frame = card_to_lcbp_frame(&card)?;
+                let encoded = encode_wire_frame(
+                    &self.lcbp_key,
+                    &self.next_frame_seq,
+                    &init_frame,
+                    format!("Tier0({matched_rule})"),
+                    0,
+                )?;
+                return Ok(RouterResult {
+                    tier: RoutingTier::Tier0Reflex,
+                    card,
+                    lcbp_frames: vec![encoded],
+                    issued_challenge: None,
+                    wasm_executions: Vec::new(),
+                    latency_us: started.elapsed().as_micros() as u64,
+                    matched_service_id: None,
+                    summary: format!(
+                        "Tier 0 FX calculator ({}, live={})",
+                        matched_rule, fx.live
+                    ),
+                });
+            }
+        }
+
         // Step 1: Tier 0 On-Device Reflex (< 20 ms, zero Wasmtime / external calls)
         // Includes BillSplit, SubscriptionControl, DailyBriefing, QuickAgendaAdd, ScheduleTransit, BudgetPulse,
         // Deterministic Calculator (`0x11`), and Interactive Quiz / Guided Choice (`0x12`).
@@ -2038,4 +2071,37 @@ fn is_direct_pay_query(tokens: &[&str]) -> bool {
     tokens
         .iter()
         .any(|&t| matches!(t, "payer" | "pay" | "regler"))
+}
+
+fn is_currency_conversion_hint(tokens: &[&str]) -> bool {
+    let mut hits = 0usize;
+    for &t in tokens {
+        let clean = t.trim_matches(|c: char| matches!(c, '?' | '!' | ',' | ';'));
+        let matches_code = matches!(
+            clean,
+            "eur" | "euro" | "euros" | "€"
+                | "usd" | "dollar" | "dollars" | "$"
+                | "gbp" | "livre" | "livres" | "£" | "pound" | "pounds"
+                | "chf"
+                | "jpy" | "yen" | "yens" | "¥"
+                | "xof" | "cfa" | "fcfa" | "xaf"
+                | "cad"
+        ) || clean.ends_with("eur")
+            || clean.ends_with("usd")
+            || clean.ends_with("gbp")
+            || clean.ends_with("chf")
+            || clean.ends_with("jpy")
+            || clean.ends_with("yen")
+            || clean.ends_with("xof")
+            || clean.ends_with("fcfa")
+            || clean.ends_with("cad")
+            || clean.ends_with('€')
+            || clean.ends_with('$')
+            || clean.ends_with('£')
+            || clean.ends_with('¥');
+        if matches_code {
+            hits += 1;
+        }
+    }
+    hits >= 2
 }

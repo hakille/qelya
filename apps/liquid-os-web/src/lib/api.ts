@@ -1,20 +1,27 @@
 import { parseLcbpBinary, parseLcbpHex } from './lcbp';
+import { cacheSharedCardLocally, loadCachedSharedCard } from './persistence';
 import {
   fallbackAddProject,
   fallbackBootstrap,
   fallbackControlSubscription,
   fallbackCreateP2pChallenge,
   fallbackExecutePayment,
+  fallbackFxRates,
+  fallbackGetCardSnapshot,
   fallbackGetSharedCard,
+  fallbackHealth,
   fallbackIntent,
   fallbackLedgerJournal,
+  fallbackLedgerTransfer,
   fallbackMutate,
   fallbackRoutineCreate,
   fallbackRoutineRun,
   fallbackRoutinesList,
   fallbackRoutineToggle,
+  fallbackSaveCardSnapshot,
   fallbackShareCard,
   fallbackSingleUseCard,
+  fallbackSpendingAnalytics,
   fallbackTimelineAction,
   fallbackToggleProject,
   fallbackUpdatePreferences,
@@ -32,10 +39,15 @@ import type {
   AutonomyUpdateResponse,
   BootstrapResponse,
   CardSchema,
+  CardSnapshotResponse,
   CreateRoutinePayload,
+  FxRatesResponse,
+  HealthStatusResponse,
   HistoryListResponse,
   IntentResponse,
   LedgerJournalResponse,
+  LedgerTransferPayload,
+  LedgerTransferResponse,
   McpCallResponse,
   McpListResponse,
   McpRegisterResponse,
@@ -56,6 +68,7 @@ import type {
   ShareResponse,
   SharedCardResponse,
   SingleUseCardResponse,
+  SpendingAnalyticsResponse,
   SubscriptionControlResponse,
   TelemetryFrameLog,
   TimelineActionResponse,
@@ -63,6 +76,7 @@ import type {
   UpdateAutonomyPayload,
   UpdatePreferencesPayload,
   UpdatePreferencesResponse,
+  VaultPayData,
   VisionResponse,
   VisionSceneId,
 } from './types';
@@ -744,37 +758,68 @@ export function apiUpdatePreferences(
   );
 }
 
-export async function apiShareCard(card: CardSchema): Promise<ApiResult<ShareResponse>> {
-  const res = await callGateway(
-    'share',
-    { card },
-    () =>
-      fetchJsonWithTimeout<ShareResponse>('/api/v1/share', {
-        method: 'POST',
-        body: JSON.stringify({ card }),
-      }),
-    () => fallbackShareCard(card)
-  );
-
-  if (res.live) {
-    try {
-      localStorage.setItem(
-        `liquid_os_shared_card_${res.data.share_id}`,
-        JSON.stringify({ share_id: res.data.share_id, card, created_at: new Date().toISOString() })
-      );
-    } catch {
-      // Ignore storage errors
-    }
+export async function apiShareCard(card: CardSchema, pinned = false): Promise<ApiResult<ShareResponse>> {
+  try {
+    const snap = await fetchJsonWithTimeout<CardSnapshotResponse>('/api/v1/cards', {
+      method: 'POST',
+      body: JSON.stringify({ card, pinned, source: 'web' }),
+    });
+    cacheSharedCardLocally(snap.id, card);
+    return {
+      data: {
+        share_id: snap.id,
+        share_url: snap.share_url || `/card/${snap.id}`,
+      },
+      live: true,
+      transport: 'rest',
+    };
+  } catch {
+    const res = await callGateway(
+      'share',
+      { card },
+      () =>
+        fetchJsonWithTimeout<ShareResponse>('/api/v1/share', {
+          method: 'POST',
+          body: JSON.stringify({ card }),
+        }),
+      () => fallbackShareCard(card)
+    );
+    cacheSharedCardLocally(res.data.share_id, card);
+    return res;
   }
-  return res;
 }
 
-export function apiGetSharedCard(shareId: string): Promise<ApiResult<SharedCardResponse>> {
+export async function apiGetSharedCard(shareId: string): Promise<ApiResult<SharedCardResponse>> {
+  // 1. Prefer v0.5.0 gateway ring-buffer card snapshot endpoint (/api/v1/cards/:id)
+  try {
+    const snap = await fetchJsonWithTimeout<CardSnapshotResponse>(
+      `/api/v1/cards/${encodeURIComponent(shareId)}`,
+      undefined,
+      3000
+    );
+    if (snap && snap.card) {
+      cacheSharedCardLocally(snap.id || shareId, snap.card);
+      return {
+        data: {
+          share_id: snap.id || shareId,
+          card: snap.card,
+          created_at: snap.created_at || new Date().toISOString(),
+        },
+        live: true,
+        transport: 'rest',
+      };
+    }
+  } catch {
+    // Fall through to /api/v1/share/:id or local cache
+  }
+
+  // 2. Fallback to legacy /api/v1/share/:id or localStorage cache
+  const localHit = loadCachedSharedCard(shareId);
   return callGateway(
     'get_share',
     { share_id: shareId },
-    () => fetchJsonWithTimeout<SharedCardResponse>(`/api/v1/share/${encodeURIComponent(shareId)}`),
-    () => fallbackGetSharedCard(shareId)
+    () => fetchJsonWithTimeout<SharedCardResponse>(`/api/v1/share/${encodeURIComponent(shareId)}`, undefined, 3000),
+    () => localHit ?? fallbackGetSharedCard(shareId)
   );
 }
 
@@ -1171,5 +1216,116 @@ export function apiHistoryList(): Promise<ApiResult<HistoryListResponse>> {
     () => ({ recent_cards: [] })
   );
 }
+
+// ============================================================================
+// v0.5.0 Production Gateway Sync (Health, Analytics, Ledger Transfer, Cards, FX)
+// Always preserves graceful offline fallback with zero unhandled HTTP errors.
+// ============================================================================
+
+export async function apiHealth(): Promise<ApiResult<HealthStatusResponse>> {
+  try {
+    const data = await fetchJsonWithTimeout<HealthStatusResponse>('/api/v1/health', undefined, 2500);
+    return { data, live: true, transport: 'rest' };
+  } catch {
+    return { data: fallbackHealth(), live: false, transport: 'local' };
+  }
+}
+
+export async function apiSpendingAnalytics(
+  vaultFallback?: VaultPayData
+): Promise<ApiResult<SpendingAnalyticsResponse>> {
+  try {
+    const data = await fetchJsonWithTimeout<SpendingAnalyticsResponse>(
+      '/api/v1/analytics/spending',
+      undefined,
+      3000
+    );
+    return { data, live: true, transport: 'rest' };
+  } catch {
+    return { data: fallbackSpendingAnalytics(vaultFallback), live: false, transport: 'local' };
+  }
+}
+
+export async function apiLedgerTransfer(
+  payload: LedgerTransferPayload
+): Promise<ApiResult<LedgerTransferResponse>> {
+  const wirePayload: Record<string, unknown> = {
+    recipient_name: payload.recipient_name,
+    amount_minor: payload.amount_minor,
+    currency: payload.currency ?? 'EUR',
+    ...(payload.memo ? { memo: payload.memo } : {}),
+    ...(payload.category ? { category: payload.category } : {}),
+    idempotency_key: payload.idempotency_key ?? `trf-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+  };
+  try {
+    const data = await fetchJsonWithTimeout<LedgerTransferResponse>('/api/v1/ledger/transfer', {
+      method: 'POST',
+      body: JSON.stringify(wirePayload),
+    });
+    return { data, live: true, transport: 'rest' };
+  } catch {
+    return { data: fallbackLedgerTransfer(payload), live: false, transport: 'local' };
+  }
+}
+
+export async function apiSaveCardSnapshot(
+  card: CardSchema,
+  pinned = false
+): Promise<ApiResult<CardSnapshotResponse>> {
+  try {
+    const data = await fetchJsonWithTimeout<CardSnapshotResponse>('/api/v1/cards', {
+      method: 'POST',
+      body: JSON.stringify({ card, pinned, source: 'web' }),
+    });
+    cacheSharedCardLocally(data.id, card);
+    return { data, live: true, transport: 'rest' };
+  } catch {
+    const fallback = fallbackSaveCardSnapshot(card, pinned);
+    cacheSharedCardLocally(fallback.id, card);
+    return { data: fallback, live: false, transport: 'local' };
+  }
+}
+
+export async function apiGetCardSnapshot(cardId: string): Promise<ApiResult<CardSnapshotResponse>> {
+  try {
+    const data = await fetchJsonWithTimeout<CardSnapshotResponse>(
+      `/api/v1/cards/${encodeURIComponent(cardId)}`,
+      undefined,
+      3000
+    );
+    if (data && data.card) {
+      cacheSharedCardLocally(data.id || cardId, data.card);
+      return { data, live: true, transport: 'rest' };
+    }
+  } catch {
+    // Fallback below
+  }
+  const cached = loadCachedSharedCard(cardId);
+  if (cached) {
+    return {
+      data: {
+        id: cached.share_id,
+        share_url: `/card/${cached.share_id}`,
+        source: 'local',
+        pinned: false,
+        created_at: cached.created_at,
+        card: cached.card,
+      },
+      live: false,
+      transport: 'local',
+    };
+  }
+  return { data: fallbackGetCardSnapshot(cardId), live: false, transport: 'local' };
+}
+
+export async function apiFxRates(): Promise<ApiResult<FxRatesResponse>> {
+  try {
+    const data = await fetchJsonWithTimeout<FxRatesResponse>('/api/v1/fx/rates', undefined, 3000);
+    return { data, live: true, transport: 'rest' };
+  } catch {
+    return { data: fallbackFxRates(), live: false, transport: 'local' };
+  }
+}
+
 
 

@@ -424,6 +424,17 @@ class LiquidGatewayClient(
     override suspend fun toggleProactiveRoutine(routineId: String): List<ProactiveRoutine> =
         fallback.toggleProactiveRoutine(routineId)
 
+    override suspend fun addProactiveRoutine(title: String, description: String, domain: AutonomyDomain): List<ProactiveRoutine> =
+        fallback.addProactiveRoutine(title, description, domain)
+
+    override suspend fun dispatchQuizCategory(category: QuizCategory?, shuffle: Boolean): EphemeralCard =
+        fallback.dispatchQuizCategory(category, shuffle)
+
+    override suspend fun applyPersistedSnapshot(snapshot: QelyaPersistedSnapshot) =
+        fallback.applyPersistedSnapshot(snapshot)
+
+    override fun currentFxSnapshot(): FxRateSnapshot = fallback.currentFxSnapshot()
+
     override suspend fun updateGlobalAutonomy(level: AutonomyLevel): AutonomyPolicy {
         runCatching {
             rpcCall("autonomy_update", JSONObject().apply { put("global_level", level.wireName) })
@@ -938,7 +949,11 @@ class LiquidGatewayClient(
                         sources = List(sourcesJson.length()) { idx ->
                             val src = sourcesJson.getJSONObject(idx)
                             KnowledgeSource(src.optString("title", ""), src.optString("domain", ""))
-                        }
+                        },
+                        thumbnailUrl = body.optString("thumbnail_url", "").ifBlank { null },
+                        sourceBadge = body.optString("source_badge", "En direct").ifBlank { "En direct" },
+                        isLiveSource = body.optBoolean("is_live_source", true),
+                        wikiUrl = body.optString("wiki_url", "").ifBlank { null }
                     )
                 )
             }

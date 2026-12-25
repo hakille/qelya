@@ -1874,8 +1874,18 @@ public final class LiquidCoreStore {
     public var selectedReceiptTransaction: RecentTransaction? = nil
     public var showConnectedAppsSheet: Bool = false
     public var showAutonomySheet: Bool = false
+    public var autonomyInitialTabRaw: String = "Politique"
     public var showAuthPasskeySheet: Bool = false
     public var showVisionViewfinderSheet: Bool = false
+    public var showOnboardingSheet: Bool = false
+    public var showCardHistorySheet: Bool = false
+
+    // Persisted v0.5.0 Consumer State (History, Quiz Streak, Onboarding, Gateway)
+    public var cardHistory: [SavedCardRecord] = []
+    public var quizStreak: Int = 0
+    public var quizBestScore: Int = 0
+    public var hasCompletedOnboarding: Bool = false
+    public var gatewayURLString: String = QelyaLocalStore.defaultGatewayURL
 
     // Omni-Input & Gateway Connectivity
     public var omniQueryText: String = ""
@@ -1891,16 +1901,20 @@ public final class LiquidCoreStore {
 
     private let bridge: any LiquidCoreBridgeProtocol
     public let signer: any PaymentChallengeSigning
+    private let localStore: QelyaLocalStore
     private var gatewayClient: LiquidGatewayClient?
     private var focusTimerTask: Task<Void, Never>?
+    private var hasHydratedPersistence: Bool = false
 
     public init(
         bridge: any LiquidCoreBridgeProtocol = LocalLiquidCoreBridge(),
         signer: any PaymentChallengeSigning = SecureEnclaveSigner(),
-        gatewayURL: URL? = nil
+        gatewayURL: URL? = nil,
+        localStore: QelyaLocalStore = QelyaLocalStore()
     ) {
         self.bridge = bridge
         self.signer = signer
+        self.localStore = localStore
         self.vaultState = LocalLiquidCoreBridge.defaultVaultState()
         self.timelineState = LocalLiquidCoreBridge.defaultTimelineState()
         self.executionProjects = LocalLiquidCoreBridge.defaultExecutionProjects()
@@ -1917,8 +1931,19 @@ public final class LiquidCoreStore {
         self.passkeys = LocalLiquidCoreBridge.defaultPasskeys()
         self.sessions = LocalLiquidCoreBridge.defaultSessions()
 
+        if let snapshot = localStore.loadSnapshot() {
+            applyPersistedSnapshot(snapshot)
+            self.hasHydratedPersistence = true
+        } else {
+            self.showOnboardingSheet = true
+        }
+
         if let gatewayURL {
+            self.gatewayURLString = gatewayURL.absoluteString
             self.gatewayClient = LiquidGatewayClient(url: gatewayURL)
+        } else if let persistedURL = URL(string: self.gatewayURLString),
+                  self.gatewayURLString != QelyaLocalStore.defaultGatewayURL {
+            self.gatewayClient = LiquidGatewayClient(url: persistedURL)
         }
     }
 
@@ -1945,7 +1970,10 @@ public final class LiquidCoreStore {
             async let pins = bridge.bootstrapSpatialPins()
             async let transit = bridge.bootstrapTransitNearby()
 
-            self.vaultState = try await vault
+            let bootstrappedVault = try await vault
+            if !hasHydratedPersistence {
+                self.vaultState = bootstrappedVault
+            }
             self.timelineState = try await timeline
             self.executionProjects = try await projects
             self.spatialPins = try await pins
@@ -1962,6 +1990,41 @@ public final class LiquidCoreStore {
 
     public var pendingPermissionCount: Int {
         pendingPermissions.filter { $0.status == "pending" }.count
+    }
+
+    public var pinnedCardsCount: Int {
+        cardHistory.filter(\.isPinned).count
+    }
+
+    public var frozenSubscriptionsMonthlyMinor: Int64 {
+        vaultState.subscriptions
+            .filter { $0.status.isFrozen }
+            .reduce(0) { $0 + $1.amountMinor }
+    }
+
+    /// Computes compact 7-day spending trend synced with live recent transactions & frozen subscriptions.
+    public func weeklySpendingPoints() -> [DailySpendPoint] {
+        let baseDays: [(String, Int64)] = [
+            ("Lun", 2_450),
+            ("Mar", 1_890),
+            ("Mer", 3_120),
+            ("Jeu", 1_420),
+            ("Ven", 2_980),
+            ("Sam", 2_150),
+            ("Dim", 680)
+        ]
+        let extraToday = vaultState.recentTransactions
+            .filter { $0.timestampLabel.lowercased().contains("instant") }
+            .reduce(Int64(0)) { $0 + $1.amountMinor }
+        let savingsFactor = max(0.75, 1.0 - (Double(frozenSubscriptionsMonthlyMinor) / 40_000.0))
+
+        return baseDays.enumerated().map { idx, item in
+            if idx == baseDays.count - 1 {
+                return DailySpendPoint(dayLabel: item.0, amountMinor: item.1 + extraToday)
+            }
+            let adjusted = Int64(round(Double(item.1) * savingsFactor))
+            return DailySpendPoint(dayLabel: item.0, amountMinor: adjusted)
+        }
     }
 
     // MARK: - Intent, Vision & Voice Dispatch
@@ -1984,7 +2047,7 @@ public final class LiquidCoreStore {
             self.lastDispatchLatencyMs = min(ms, card.latencyMs)
             self.omniQueryText = ""
             self.lastErrorMessage = nil
-            self.pushOrReplaceEphemeralCard(card)
+            self.pushOrReplaceEphemeralCard(card, query: trimmed)
         } catch {
             self.lastErrorMessage = error.localizedDescription
         }
@@ -1996,7 +2059,7 @@ public final class LiquidCoreStore {
             self.lastDispatchLatencyMs = card.latencyMs
             self.lastErrorMessage = nil
             self.showVisionViewfinderSheet = false
-            self.pushOrReplaceEphemeralCard(card)
+            self.pushOrReplaceEphemeralCard(card, query: "L'Œil • \(ocrHint)")
         } catch {
             self.lastErrorMessage = error.localizedDescription
         }
@@ -2010,7 +2073,7 @@ public final class LiquidCoreStore {
             )
             self.lastDispatchLatencyMs = card.latencyMs
             self.lastErrorMessage = nil
-            self.pushOrReplaceEphemeralCard(card)
+            self.pushOrReplaceEphemeralCard(card, query: transcript)
         } catch {
             self.lastErrorMessage = error.localizedDescription
         }
@@ -2024,7 +2087,7 @@ public final class LiquidCoreStore {
         }
         do {
             if let card = try await bridge.dispatchLcbpFrame(frame) {
-                self.pushOrReplaceEphemeralCard(card)
+                self.pushOrReplaceEphemeralCard(card, query: card.title)
             }
         } catch {
             self.lastErrorMessage = error.localizedDescription
@@ -2040,6 +2103,7 @@ public final class LiquidCoreStore {
 
     public func togglePrimaryCardFreeze() {
         vaultState.primaryCardFrozen.toggle()
+        persistLocalState()
         LiquidTokens.Haptics.medium()
         showToast(vaultState.primaryCardFrozen ? "Carte Titane gelée instantanément" : "Carte Titane réactivée")
     }
@@ -2052,6 +2116,7 @@ public final class LiquidCoreStore {
             if let idx = vaultState.subscriptions.firstIndex(where: { $0.id == subscriptionId }) {
                 vaultState.subscriptions[idx] = updated
             }
+            persistLocalState()
             LiquidTokens.Haptics.light()
         } catch {
             self.lastErrorMessage = error.localizedDescription
@@ -2067,6 +2132,7 @@ public final class LiquidCoreStore {
             if let idx = vaultState.subscriptions.firstIndex(where: { $0.id == subscriptionId }) {
                 vaultState.subscriptions[idx] = updated
             }
+            persistLocalState()
         } catch {
             self.lastErrorMessage = error.localizedDescription
         }
@@ -2267,6 +2333,16 @@ public final class LiquidCoreStore {
         )
         self.vaultState.recentTransactions.insert(newTx, at: 0)
         self.lastErrorMessage = nil
+        persistLocalState()
+        LiquidLiveActivityManager.shared.startBudgetPaymentStatus(
+            merchantOrLabel: trigger.merchantName,
+            amountFormatted: LiquidCurrency.format(minor: trigger.amountMinor, currency: trigger.currency),
+            remainingBudgetFormatted: LiquidCurrency.format(
+                minor: vaultState.remainingToLiveMinor,
+                currency: vaultState.currency
+            ),
+            progress: vaultState.budgetPaceProgress
+        )
         return receipt
     }
 
@@ -2325,7 +2401,7 @@ public final class LiquidCoreStore {
                 ],
                 latencyMs: 9
             )
-            pushOrReplaceEphemeralCard(gateCard)
+            pushOrReplaceEphemeralCard(gateCard, query: pulse.title)
         } else {
             proactivePulses[idx].status = "executed"
             appendAuditEntry(
@@ -2372,6 +2448,7 @@ public final class LiquidCoreStore {
             case .approveAlwaysDomain:
                 pendingPermissions[idx].status = "approved_always"
                 autonomyPolicy.domainLevels[resolvedDomain] = .autoSafe
+                persistLocalState()
             case .deny:
                 pendingPermissions[idx].status = "denied"
             }
@@ -2421,19 +2498,54 @@ public final class LiquidCoreStore {
 
     public func updateGlobalAutonomy(_ level: AutonomyLevel) {
         autonomyPolicy.globalLevel = level
+        persistLocalState()
         LiquidTokens.Haptics.light()
         showToast("Autonomie globale : \(level.shortLabel)")
     }
 
     public func updateDomainAutonomy(_ domain: AutonomyDomain, level: AutonomyLevel) {
         autonomyPolicy.domainLevels[domain] = level
+        persistLocalState()
         LiquidTokens.Haptics.light()
     }
 
     public func toggleProactiveRoutine(_ routineId: String) {
         guard let idx = proactiveRoutines.firstIndex(where: { $0.id == routineId }) else { return }
         proactiveRoutines[idx].enabled.toggle()
+        persistLocalState()
         LiquidTokens.Haptics.light()
+    }
+
+    public func addCustomRoutine(
+        title: String,
+        scheduleHint: String,
+        description: String,
+        domain: AutonomyDomain
+    ) {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        let routine = ProactiveRoutine(
+            id: "rt_custom_\(UUID().uuidString.prefix(6).lowercased())",
+            title: trimmed,
+            scheduleHint: scheduleHint.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Quotidien • 09:00" : scheduleHint,
+            description: description.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Routine personnalisée Qelya." : description,
+            domain: domain,
+            enabled: true
+        )
+        proactiveRoutines.insert(routine, at: 0)
+        persistLocalState()
+        LiquidTokens.Haptics.success()
+        showToast("Routine « \(trimmed) » ajoutée")
+    }
+
+    public func openRoutinesCenter() {
+        autonomyInitialTabRaw = "Routines"
+        showAutonomySheet = true
+    }
+
+    public func openAutonomyCenter() {
+        autonomyInitialTabRaw = "Politique"
+        showAutonomySheet = true
     }
 
     public func undoAuditEntry(_ auditId: String) {
@@ -2444,6 +2556,103 @@ public final class LiquidCoreStore {
         auditLog[idx].outcome = "Annulé"
         LiquidTokens.Haptics.medium()
         showToast("Action annulée proprement")
+    }
+
+    // MARK: - Card History, Favorites, Quiz Streak & Onboarding
+
+    public func isCardPinned(_ cardId: UInt64) -> Bool {
+        cardHistory.first(where: { $0.card.cardId == cardId })?.isPinned ?? false
+    }
+
+    public func togglePinCard(_ cardId: UInt64) {
+        if let idx = cardHistory.firstIndex(where: { $0.card.cardId == cardId }) {
+            cardHistory[idx].isPinned.toggle()
+            let pinned = cardHistory[idx].isPinned
+            persistLocalState()
+            LiquidTokens.Haptics.medium()
+            showToast(pinned ? "Carte épinglée dans vos favoris" : "Carte retirée des favoris")
+            return
+        }
+        if let active = ephemeralStack.first(where: { $0.cardId == cardId }) {
+            let record = SavedCardRecord(
+                query: active.title,
+                timestampLabel: currentClockLabel(),
+                isPinned: true,
+                card: active
+            )
+            cardHistory.insert(record, at: 0)
+            persistLocalState()
+            LiquidTokens.Haptics.medium()
+            showToast("Carte épinglée dans vos favoris")
+        }
+    }
+
+    public func reopenSavedCard(_ record: SavedCardRecord) {
+        showCardHistorySheet = false
+        LiquidTokens.Haptics.light()
+        pushOrReplaceEphemeralCard(record.card, query: nil)
+    }
+
+    public func removeSavedCard(_ recordId: String) {
+        cardHistory.removeAll { $0.id == recordId }
+        persistLocalState()
+        LiquidTokens.Haptics.light()
+    }
+
+    public func clearUnpinnedHistory() {
+        cardHistory.removeAll { !$0.isPinned }
+        persistLocalState()
+        LiquidTokens.Haptics.light()
+        showToast("Historique récent effacé")
+    }
+
+    public func recordQuizResult(score: Int, total: Int) {
+        guard total > 0 else { return }
+        let ratio = Double(score) / Double(total)
+        if ratio >= 0.65 {
+            quizStreak += 1
+        } else {
+            quizStreak = 0
+        }
+        quizBestScore = max(quizBestScore, score)
+        persistLocalState()
+    }
+
+    public func completeOnboarding() {
+        hasCompletedOnboarding = true
+        showOnboardingSheet = false
+        persistLocalState()
+        LiquidTokens.Haptics.success()
+    }
+
+    public func updateGatewayURL(_ rawURL: String) {
+        let trimmed = rawURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let url = URL(string: trimmed) else {
+            showToast("Adresse de synchronisation invalide")
+            return
+        }
+        gatewayURLString = trimmed
+        persistLocalState()
+        let oldClient = gatewayClient
+        let newClient = LiquidGatewayClient(url: url)
+        gatewayClient = newClient
+        Task {
+            await oldClient?.disconnect()
+            await newClient.connect(
+                onStateChange: { [weak self] state in
+                    Task { @MainActor in
+                        self?.connectionState = state
+                    }
+                },
+                onFrameReceived: { [weak self] envelope in
+                    Task { @MainActor in
+                        await self?.receiveLcbpFrame(envelope)
+                    }
+                }
+            )
+        }
+        LiquidTokens.Haptics.medium()
+        showToast("Serveur mis à jour")
     }
 
     // MARK: - Connected Apps & Auth / Passkeys
@@ -2514,7 +2723,65 @@ public final class LiquidCoreStore {
         showToast("Session révoquée")
     }
 
-    // MARK: - Helpers
+    // MARK: - Persistence & Helpers
+
+    private func persistLocalState() {
+        let frozenIds = vaultState.subscriptions
+            .filter { $0.status.isFrozen }
+            .map(\.id)
+        var caps: [String: Int64] = [:]
+        for sub in vaultState.subscriptions {
+            if let limit = sub.status.capLimitMinor {
+                caps[sub.id] = limit
+            }
+        }
+        let snapshot = QelyaPersistedSnapshot(
+            checkingBalanceMinor: vaultState.checkingBalanceMinor,
+            primaryCardFrozen: vaultState.primaryCardFrozen,
+            recentTransactions: Array(vaultState.recentTransactions.prefix(20)),
+            frozenSubscriptionIds: frozenIds,
+            subscriptionCaps: caps,
+            customRoutines: proactiveRoutines,
+            autonomyPolicy: autonomyPolicy,
+            cardHistory: Array(cardHistory.prefix(30)),
+            quizStreak: quizStreak,
+            quizBestScore: quizBestScore,
+            hasCompletedOnboarding: hasCompletedOnboarding,
+            gatewayURLString: gatewayURLString
+        )
+        localStore.saveSnapshot(snapshot)
+    }
+
+    private func applyPersistedSnapshot(_ snapshot: QelyaPersistedSnapshot) {
+        vaultState.checkingBalanceMinor = snapshot.checkingBalanceMinor
+        vaultState.primaryCardFrozen = snapshot.primaryCardFrozen
+        if !snapshot.recentTransactions.isEmpty {
+            vaultState.recentTransactions = snapshot.recentTransactions
+        }
+        let frozenSet = Set(snapshot.frozenSubscriptionIds)
+        for idx in vaultState.subscriptions.indices {
+            let subId = vaultState.subscriptions[idx].id
+            if frozenSet.contains(subId) {
+                vaultState.subscriptions[idx].status = .frozen
+            } else if let cap = snapshot.subscriptionCaps[subId] {
+                vaultState.subscriptions[idx].status = .capped(limitMinor: cap)
+            } else {
+                vaultState.subscriptions[idx].status = .active
+            }
+        }
+        if !snapshot.customRoutines.isEmpty {
+            proactiveRoutines = snapshot.customRoutines
+        }
+        autonomyPolicy = snapshot.autonomyPolicy
+        cardHistory = snapshot.cardHistory
+        quizStreak = snapshot.quizStreak
+        quizBestScore = snapshot.quizBestScore
+        hasCompletedOnboarding = snapshot.hasCompletedOnboarding
+        showOnboardingSheet = !snapshot.hasCompletedOnboarding
+        if !snapshot.gatewayURLString.isEmpty {
+            gatewayURLString = snapshot.gatewayURLString
+        }
+    }
 
     public func showToast(_ message: String) {
         lastBannerToast = message
@@ -2526,6 +2793,12 @@ public final class LiquidCoreStore {
         }
     }
 
+    private func currentClockLabel() -> String {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "HH:mm"
+        return formatter.string(from: Date())
+    }
+
     private func appendAuditEntry(
         domain: AutonomyDomain,
         appName: String,
@@ -2534,11 +2807,9 @@ public final class LiquidCoreStore {
         outcome: String,
         canUndo: Bool
     ) {
-        let formatter = DateFormatter()
-        formatter.dateFormat = "HH:mm"
         let entry = AuditLogEntry(
             id: "aud_\(UUID().uuidString.prefix(8).lowercased())",
-            timestampLabel: formatter.string(from: Date()),
+            timestampLabel: currentClockLabel(),
             domain: domain,
             appName: appName,
             actionTitle: actionTitle,
@@ -2551,11 +2822,30 @@ public final class LiquidCoreStore {
         auditLog.insert(entry, at: 0)
     }
 
-    private func pushOrReplaceEphemeralCard(_ card: EphemeralCard) {
+    private func pushOrReplaceEphemeralCard(_ card: EphemeralCard, query: String? = nil) {
         if let idx = ephemeralStack.firstIndex(where: { $0.cardId == card.cardId }) {
             ephemeralStack[idx] = card
         } else {
             ephemeralStack.append(card)
+        }
+
+        if let query {
+            let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+            let existingPinned = cardHistory.first(where: { $0.card.cardId == card.cardId })?.isPinned ?? false
+            cardHistory.removeAll { $0.card.cardId == card.cardId }
+            let record = SavedCardRecord(
+                query: trimmed.isEmpty ? card.title : trimmed,
+                timestampLabel: currentClockLabel(),
+                isPinned: existingPinned,
+                card: card
+            )
+            cardHistory.insert(record, at: 0)
+            if cardHistory.count > 30 {
+                let pinned = cardHistory.filter(\.isPinned)
+                let unpinned = cardHistory.filter { !$0.isPinned }.prefix(max(0, 30 - pinned.count))
+                cardHistory = (pinned + unpinned).sorted { $0.createdAtEpoch > $1.createdAtEpoch }
+            }
+            persistLocalState()
         }
     }
 
@@ -2611,84 +2901,119 @@ public actor LocalLiquidCoreBridge: LiquidCoreBridgeProtocol {
         let cardId = nextCardId
         nextCardId += 1
 
-        // 1. Weather Widget (`0x10`)
+        // 1. Weather Widget (`0x10`) — Live Open-Meteo with instant deterministic fallback
         if lower.contains("météo") || lower.contains("meteo") || lower.contains("pluie") || lower.contains("weather") || lower.contains("temps") {
+            let liveWeather = await QelyaLiveDataService.shared.fetchLiveWeather(cityQuery: query)
             let isTokyo = lower.contains("tokyo")
+            let weatherData = liveWeather ?? WeatherWidgetData(
+                city: isTokyo ? "Tokyo" : "Paris",
+                country: isTokyo ? "Japon" : "France",
+                condition: isTokyo ? "Ciel dégagé" : "Éclaircies puis averses",
+                iconKind: isTokyo ? "sun.max.fill" : "cloud.sun.rain.fill",
+                tempC: isTokyo ? 19 : 14,
+                feelsLikeC: isTokyo ? 18 : 12,
+                humidityPct: isTokyo ? 52 : 71,
+                windKmh: isTokyo ? 11 : 18,
+                uvIndex: isTokyo ? 6 : 3,
+                advice: isTokyo
+                    ? "Journée lumineuse idéale pour Shibuya et Asakusa. Veste légère le soir."
+                    : "Averses attendues vers 17h sur Le Marais — prenez un parapluie compact avant de sortir.",
+                hourly: [
+                    HourlyWeatherItem(hour: "13h", tempC: isTokyo ? 19 : 14, precipPct: 10),
+                    HourlyWeatherItem(hour: "15h", tempC: isTokyo ? 21 : 15, precipPct: 20),
+                    HourlyWeatherItem(hour: "17h", tempC: isTokyo ? 18 : 13, precipPct: isTokyo ? 5 : 75),
+                    HourlyWeatherItem(hour: "19h", tempC: isTokyo ? 16 : 11, precipPct: isTokyo ? 5 : 60),
+                    HourlyWeatherItem(hour: "21h", tempC: isTokyo ? 14 : 10, precipPct: 15),
+                    HourlyWeatherItem(hour: "23h", tempC: isTokyo ? 13 : 9, precipPct: 10)
+                ],
+                daily: [
+                    DailyWeatherItem(day: "Auj.", iconKind: "cloud.sun.rain.fill", lowC: 9, highC: 15, precipPct: 75),
+                    DailyWeatherItem(day: "Sam.", iconKind: "sun.max.fill", lowC: 8, highC: 17, precipPct: 10),
+                    DailyWeatherItem(day: "Dim.", iconKind: "cloud.sun.fill", lowC: 10, highC: 16, precipPct: 20),
+                    DailyWeatherItem(day: "Lun.", iconKind: "cloud.rain.fill", lowC: 9, highC: 13, precipPct: 80),
+                    DailyWeatherItem(day: "Mar.", iconKind: "sun.max.fill", lowC: 11, highC: 18, precipPct: 5)
+                ]
+            )
             return EphemeralCard(
                 cardId: cardId,
-                title: isTokyo ? "Météo à Tokyo" : "Météo à Paris",
-                subtitle: "Prévisions heure par heure • 5 jours",
+                title: "Météo à \(weatherData.city)",
+                subtitle: liveWeather != nil
+                    ? "En direct • Prévisions heure par heure & 5 jours"
+                    : "Prévisions heure par heure • 5 jours",
                 sourceServiceId: "service.weather",
                 tone: .action,
                 nodes: [
-                    .weatherWidget(
-                        id: "weather_\(cardId)",
-                        WeatherWidgetData(
-                            city: isTokyo ? "Tokyo" : "Paris",
-                            country: isTokyo ? "Japon" : "France",
-                            condition: isTokyo ? "Ciel dégagé" : "Éclaircies puis averses",
-                            iconKind: isTokyo ? "sun.max.fill" : "cloud.sun.rain.fill",
-                            tempC: isTokyo ? 19 : 14,
-                            feelsLikeC: isTokyo ? 18 : 12,
-                            humidityPct: isTokyo ? 52 : 71,
-                            windKmh: isTokyo ? 11 : 18,
-                            uvIndex: isTokyo ? 6 : 3,
-                            advice: isTokyo
-                                ? "Journée lumineuse idéale pour Shibuya et Asakusa. Veste légère le soir."
-                                : "Averses attendues vers 17h sur Le Marais — prenez un parapluie compact avant de sortir.",
-                            hourly: [
-                                HourlyWeatherItem(hour: "13h", tempC: isTokyo ? 19 : 14, precipPct: 10),
-                                HourlyWeatherItem(hour: "15h", tempC: isTokyo ? 21 : 15, precipPct: 20),
-                                HourlyWeatherItem(hour: "17h", tempC: isTokyo ? 18 : 13, precipPct: isTokyo ? 5 : 75),
-                                HourlyWeatherItem(hour: "19h", tempC: isTokyo ? 16 : 11, precipPct: isTokyo ? 5 : 60),
-                                HourlyWeatherItem(hour: "21h", tempC: isTokyo ? 14 : 10, precipPct: 15),
-                                HourlyWeatherItem(hour: "23h", tempC: isTokyo ? 13 : 9, precipPct: 10)
-                            ],
-                            daily: [
-                                DailyWeatherItem(day: "Auj.", iconKind: "cloud.sun.rain.fill", lowC: 9, highC: 15, precipPct: 75),
-                                DailyWeatherItem(day: "Sam.", iconKind: "sun.max.fill", lowC: 8, highC: 17, precipPct: 10),
-                                DailyWeatherItem(day: "Dim.", iconKind: "cloud.sun.fill", lowC: 10, highC: 16, precipPct: 20),
-                                DailyWeatherItem(day: "Lun.", iconKind: "cloud.rain.fill", lowC: 9, highC: 13, precipPct: 80),
-                                DailyWeatherItem(day: "Mar.", iconKind: "sun.max.fill", lowC: 11, highC: 18, precipPct: 5)
-                            ]
-                        )
-                    ),
+                    .weatherWidget(id: "weather_\(cardId)", weatherData),
                     .actionChipRow(id: "chips_w_\(cardId)", [
                         ActionChipItem(id: "c1", label: "Météo Tokyo", intentCommand: "météo tokyo", tone: .action),
-                        ActionChipItem(id: "c2", label: "Déjeuner abrité", intentCommand: "déjeuner marais", tone: .finance)
+                        ActionChipItem(id: "c2", label: "Météo Lyon", intentCommand: "météo lyon", tone: .action),
+                        ActionChipItem(id: "c3", label: "Déjeuner abrité", intentCommand: "déjeuner marais", tone: .finance)
                     ])
                 ],
-                latencyMs: 12
+                latencyMs: liveWeather != nil ? 42 : 12
             )
         }
 
-        // 2. Interactive Calculator (`0x11`)
-        if lower.contains("prêt") || lower.contains("pret") || lower.contains("simul") || lower.contains("calcul") || lower.contains("yen") || lower.contains("tva") || lower.contains("convert") || lower.contains("change") {
-            let isCurrency = lower.contains("yen") || lower.contains("convert") || lower.contains("change")
-            let isVat = lower.contains("tva")
+        // 2. Interactive Calculator (`0x11`) — Safe Arithmetic, Live Frankfurter ECB FX, Loan & VAT
+        let arithmeticResult = QelyaCalculatorEngine.evaluateArithmetic(query)
+        let fxMatch = QelyaCalculatorEngine.parseFxQuery(query)
+        if arithmeticResult != nil || fxMatch != nil || lower.contains("prêt") || lower.contains("pret") || lower.contains("simul") || lower.contains("calcul") || lower.contains("tva") {
             let calcData: CalculatorCardData
-            if isCurrency {
+            let subtitle: String
+
+            if let exactMath = arithmeticResult {
+                let formatted = abs(exactMath - round(exactMath)) < 1e-6
+                    ? String(format: "%.0f", round(exactMath))
+                    : String(format: "%.2f", exactMath).replacingOccurrences(of: ".", with: ",")
                 calcData = CalculatorCardData(
-                    title: "Convertisseur EUR → JPY",
-                    expression: "250 € × 162,40 ¥",
-                    resultDisplay: "40 600 ¥",
-                    unit: "JPY",
+                    title: "Calculatrice instantanée",
+                    expression: query,
+                    resultDisplay: formatted,
+                    unit: nil,
+                    mode: "arithmetic",
+                    formulaSteps: [
+                        "Expression évaluée : \(query)",
+                        "Priorité des opérations et parenthèses respectée",
+                        "Résultat exact prêt à copier"
+                    ],
+                    sliders: []
+                )
+                subtitle = "Calcul exact hors-ligne"
+            } else if let fx = fxMatch {
+                let quote = await QelyaLiveDataService.shared.fetchExchangeRate(
+                    from: fx.fromCurrency,
+                    to: fx.toCurrency
+                )
+                let converted = fx.amount * quote.rate
+                let convertedDisplay = QelyaCalculatorEngine.formatCurrencyAmount(converted, code: quote.target)
+                let baseDisplay = QelyaCalculatorEngine.formatCurrencyAmount(fx.amount, code: quote.base)
+                let minRate = max(0.01, quote.rate * 0.85)
+                let maxRate = max(minRate + 0.1, quote.rate * 1.15)
+                let rateStep = quote.rate >= 50 ? 0.5 : 0.01
+                let maxAmount = max(3000.0, fx.amount * 2.5)
+                calcData = CalculatorCardData(
+                    title: "Convertisseur \(quote.base) → \(quote.target)",
+                    expression: "\(baseDisplay) × \(String(format: quote.rate >= 50 ? "%.2f" : "%.4f", quote.rate))",
+                    resultDisplay: convertedDisplay,
+                    unit: quote.target,
                     mode: "currency",
                     formulaSteps: [
-                        "Taux interbancaire en direct : 1 € = 162,40 ¥",
+                        "\(quote.isLive ? "Taux BCE en direct" : "Taux de référence") (\(quote.dateLabel)) : 1 \(quote.base) = \(String(format: quote.rate >= 50 ? "%.2f" : "%.4f", quote.rate)) \(quote.target)",
                         "Frais carte Qelya : 0,00 € (sans majoration)",
-                        "Économie estimée vs banque classique : 8,10 €"
+                        "Ajustez les curseurs pour simuler un autre montant"
                     ],
                     sliders: [
-                        CalcSliderItem(id: "amount", label: "Montant en euros", value: 250, min: 20, max: 3000, step: 10, unit: "€"),
-                        CalcSliderItem(id: "rate", label: "Taux de change", value: 162.4, min: 145, max: 180, step: 0.2, unit: "¥/€")
+                        CalcSliderItem(id: "amount", label: "Montant en \(quote.base)", value: fx.amount, min: 10, max: maxAmount, step: 10, unit: quote.base),
+                        CalcSliderItem(id: "rate", label: "Taux \(quote.base)/\(quote.target)", value: quote.rate, min: minRate, max: maxRate, step: rateStep, unit: quote.target)
                     ]
                 )
-            } else if isVat {
+                subtitle = quote.isLive ? "Taux BCE en direct • \(quote.dateLabel)" : "Simulation de change instantanée"
+            } else if lower.contains("tva") {
+                let initialHt = QelyaCalculatorEngine.extractFirstNumber(from: query) ?? 1200
                 calcData = CalculatorCardData(
                     title: "Calculatrice TVA (HT → TTC)",
-                    expression: "1 200 € HT + 20 % TVA",
-                    resultDisplay: "1 440,00 €",
+                    expression: "\(Int(round(initialHt))) € HT + 20 % TVA",
+                    resultDisplay: QelyaCalculatorEngine.formatCurrencyAmount(initialHt * 1.2, code: "EUR"),
                     unit: "TTC",
                     mode: "vat",
                     formulaSteps: [
@@ -2697,14 +3022,16 @@ public actor LocalLiquidCoreBridge: LiquidCoreBridgeProtocol {
                         "Total TTC prêt à facturer"
                     ],
                     sliders: [
-                        CalcSliderItem(id: "ht", label: "Montant HT", value: 1200, min: 50, max: 10000, step: 50, unit: "€"),
+                        CalcSliderItem(id: "ht", label: "Montant HT", value: min(10000, max(50, initialHt)), min: 50, max: 10000, step: 50, unit: "€"),
                         CalcSliderItem(id: "vat", label: "Taux de TVA", value: 20, min: 5.5, max: 20, step: 0.5, unit: "%")
                     ]
                 )
+                subtitle = "Simulation interactive en temps réel"
             } else {
+                let principal = QelyaCalculatorEngine.extractFirstNumber(from: query).flatMap { $0 >= 10_000 ? $0 : nil } ?? 250_000
                 calcData = CalculatorCardData(
                     title: "Simulateur de prêt immobilier",
-                    expression: "250 000 € sur 20 ans à 3,4 %",
+                    expression: "\(Int(round(principal))) € sur 20 ans à 3,4 %",
                     resultDisplay: "1 437 € / mois",
                     unit: "mensualité",
                     mode: "loan",
@@ -2714,26 +3041,29 @@ public actor LocalLiquidCoreBridge: LiquidCoreBridgeProtocol {
                         "Coût total des intérêts recalculé en temps réel"
                     ],
                     sliders: [
-                        CalcSliderItem(id: "principal", label: "Capital emprunté", value: 250_000, min: 50_000, max: 600_000, step: 5_000, unit: "€"),
+                        CalcSliderItem(id: "principal", label: "Capital emprunté", value: min(600_000, max(50_000, principal)), min: 50_000, max: 600_000, step: 5_000, unit: "€"),
                         CalcSliderItem(id: "rate", label: "Taux annuel", value: 3.4, min: 1.0, max: 6.5, step: 0.1, unit: "%"),
                         CalcSliderItem(id: "years", label: "Durée", value: 20, min: 5, max: 25, step: 1, unit: "ans")
                     ]
                 )
+                subtitle = "Simulation interactive en temps réel"
             }
+
             return EphemeralCard(
                 cardId: cardId,
                 title: calcData.title,
-                subtitle: "Simulation interactive en temps réel",
+                subtitle: subtitle,
                 sourceServiceId: "service.calculator",
                 tone: .finance,
                 nodes: [
                     .calculatorCard(id: "calc_\(cardId)", calcData),
                     .actionChipRow(id: "chips_calc_\(cardId)", [
-                        ActionChipItem(id: "cc1", label: "Convertir EUR → JPY", intentCommand: "convertir yen", tone: .action),
-                        ActionChipItem(id: "cc2", label: "Calcul TVA", intentCommand: "calcul tva", tone: .finance)
+                        ActionChipItem(id: "cc1", label: "250 EUR → USD", intentCommand: "250 EUR en USD", tone: .action),
+                        ActionChipItem(id: "cc2", label: "Convertir JPY", intentCommand: "convertir 250 eur en jpy", tone: .action),
+                        ActionChipItem(id: "cc3", label: "Calcul TVA", intentCommand: "calcul tva", tone: .finance)
                     ])
                 ],
-                latencyMs: 8
+                latencyMs: 11
             )
         }
 
@@ -2820,9 +3150,49 @@ public actor LocalLiquidCoreBridge: LiquidCoreBridgeProtocol {
             )
         }
 
-        // 4. Knowledge Card (`0x13`) + DataTable (`0x14`)
-        if lower.contains("tokyo") || lower.contains("savoir") || lower.contains("paris") || lower.contains("histoire") || lower.contains("encyclop") || lower.contains("vol") || lower.contains("tableau") {
+        // 4. Knowledge Card (`0x13`) + DataTable (`0x14`) — Live French Wikipedia with deterministic fallback
+        if lower.contains("tokyo") || lower.contains("savoir") || lower.contains("paris") || lower.contains("histoire") || lower.contains("encyclop") || lower.contains("wikip") || lower.contains("qui est") || lower.contains("vol") || lower.contains("tableau") {
             let isVol = lower.contains("vol")
+            let liveWiki: KnowledgeCardData? = isVol
+                ? nil
+                : await QelyaLiveDataService.shared.fetchFrenchWikipediaSummary(topic: query)
+
+            if let liveWiki {
+                var nodes: [PrimitiveNode] = [
+                    .knowledgeCard(id: "know_\(cardId)", liveWiki),
+                    .actionChipRow(id: "chips_k_\(cardId)", [
+                        ActionChipItem(id: "ck1", label: "Savoir Kyoto", intentCommand: "savoir Kyoto", tone: .action),
+                        ActionChipItem(id: "ck2", label: "Quiz Tokyo", intentCommand: "quiz tokyo", tone: .finance)
+                    ])
+                ]
+                if lower.contains("tokyo") {
+                    nodes.append(
+                        .dataTable(
+                            id: "table_\(cardId)",
+                            DataTableData(
+                                caption: "Comparatif vols directs Paris → Tokyo (Avril)",
+                                columns: ["Compagnie", "Aéroport", "Durée", "Tarif A/R"],
+                                rows: [
+                                    ["Japan Airlines", "Haneda (HND)", "13h35", "890 €"],
+                                    ["Air France", "Haneda (HND)", "13h45", "945 €"],
+                                    ["ANA", "Haneda (HND)", "13h40", "920 €"]
+                                ],
+                                highlightRow: 0
+                            )
+                        )
+                    )
+                }
+                return EphemeralCard(
+                    cardId: cardId,
+                    title: liveWiki.entityTitle,
+                    subtitle: "Synthèse vérifiée en direct • Wikipédia",
+                    sourceServiceId: "service.knowledge",
+                    tone: .action,
+                    nodes: nodes,
+                    latencyMs: 38
+                )
+            }
+
             return EphemeralCard(
                 cardId: cardId,
                 title: isVol ? "Vols Paris → Tokyo" : "Tokyo — Guide essentiel",

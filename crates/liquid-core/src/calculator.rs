@@ -10,12 +10,25 @@ use liquid_primitives::{
 
 use crate::reflex::normalize_telegraphic;
 
-/// Evaluates natural French & English calculation, currency, loan, VAT/TVA, and unit conversion
+/// Evaluates natural French & English calculation, currency, loan, tip, VAT/TVA, and unit conversion
 /// queries into a validated [`CardSchema`] containing a [`CalculatorCard`] (`0x11`).
 ///
 /// Returns `Some((card, matched_rule))` when the input is recognized as a calculation intent.
 #[must_use]
 pub fn try_evaluate_calculator(input: &str, card_id: u64) -> Option<(CardSchema, String)> {
+    try_evaluate_calculator_with_rates(input, card_id, None)
+}
+
+/// Evaluates calculation queries with optional live ECB FX rates (`(ISO_CODE, units_per_eur)`).
+///
+/// When `live_fx_rates` is `Some`, currency conversions use live Frankfurter/ECB rates
+/// (with `XOF` pegged at `655.957` per `EUR`) and seamlessly fall back to reference rates when absent.
+#[must_use]
+pub fn try_evaluate_calculator_with_rates(
+    input: &str,
+    card_id: u64,
+    live_fx_rates: Option<&[(String, f64)]>,
+) -> Option<(CardSchema, String)> {
     let trimmed = input.trim();
     if trimmed.is_empty() {
         return None;
@@ -38,35 +51,42 @@ pub fn try_evaluate_calculator(input: &str, card_id: u64) -> Option<(CardSchema,
         }
     }
 
-    // 2. Currency conversion (`25000 yen en eur`, `150 usd en eur`, `500 eur en usd`, `100000 xof en eur`)
-    if let Some(card) = try_parse_currency(&norm, &tokens, card_id) {
+    // 2. Tip / Pourboire simulator (`pourboire 15% sur 84€`, `tip 18% 120 4`, `pourboire 84€ à 3`)
+    if let Some(card) = try_parse_tip(&norm, &tokens, card_id) {
+        if CardValidator::validate(&card).is_ok() {
+            return Some((card, "calculator_tip".to_string()));
+        }
+    }
+
+    // 3. Currency conversion (`25000 yen en eur`, `150 usd en eur`, `500 eur en usd`, `100000 xof en eur`)
+    if let Some(card) = try_parse_currency(&norm, &tokens, card_id, live_fx_rates) {
         if CardValidator::validate(&card).is_ok() {
             return Some((card, "calculator_currency".to_string()));
         }
     }
 
-    // 3. VAT / TVA (`tva 480`, `ttc 1000`, `ht 1200`)
+    // 4. VAT / TVA (`tva 480`, `ttc 1000`, `ht 1200`)
     if let Some(card) = try_parse_vat(&norm, &tokens, card_id) {
         if CardValidator::validate(&card).is_ok() {
             return Some((card, "calculator_tva".to_string()));
         }
     }
 
-    // 4. Unit conversion (`12 km en miles`, `75 kg en lbs`, `25 c en f`)
+    // 5. Unit conversion (`12 km en miles`, `75 kg en lbs`, `25 c en f`)
     if let Some(card) = try_parse_unit_conversion(&norm, &tokens, card_id) {
         if CardValidator::validate(&card).is_ok() {
             return Some((card, "calculator_unit".to_string()));
         }
     }
 
-    // 5. Percentage phrasing (`18% de 2400`, `25% of 400`, `remise 15% sur 200`)
+    // 6. Percentage phrasing (`18% de 2400`, `25% of 400`, `remise 15% sur 200`)
     if let Some(card) = try_parse_percentage_phrase(&norm, card_id) {
         if CardValidator::validate(&card).is_ok() {
             return Some((card, "calculator_percent".to_string()));
         }
     }
 
-    // 6. General arithmetic expressions (`(1250 * 1.2) / 3`, `480 + 195 * 2`, `calcul 45 * 12`)
+    // 7. General safe arithmetic expressions (`(1250 * 1.2) / 3`, `480 + 195 * 2`, `2^10`, `sqrt(144)`)
     if let Some(card) = try_parse_arithmetic(trimmed, &norm, card_id) {
         if CardValidator::validate(&card).is_ok() {
             return Some((card, "calculator_arithmetic".to_string()));
@@ -358,7 +378,191 @@ fn extract_loan_rate(norm: &str) -> Option<f64> {
 }
 
 // ============================================================================
-// 2. Currency Conversion
+// 2. Tip / Pourboire Calculator
+// ============================================================================
+
+fn try_parse_tip(norm: &str, tokens: &[&str], card_id: u64) -> Option<CardSchema> {
+    let is_tip = tokens.iter().any(|&t| {
+        matches!(
+            t,
+            "pourboire" | "pourboires" | "tip" | "tips" | "gratuity"
+        )
+    });
+    if !is_tip {
+        return None;
+    }
+
+    let mut bill: Option<f64> = None;
+    let mut tip_pct: f64 = 15.0;
+    let mut people: u32 = 1;
+
+    for (idx, &tok) in tokens.iter().enumerate() {
+        let cleaned = tok.trim_matches(|c: char| matches!(c, '?' | '!' | ',' | ';'));
+        if let Some(pct_str) = cleaned.strip_suffix('%') {
+            if let Ok(p) = pct_str.replace(',', ".").parse::<f64>() {
+                if (0.0..=100.0).contains(&p) {
+                    tip_pct = p;
+                    continue;
+                }
+            }
+        }
+        if tokens.get(idx + 1).is_some_and(|&n| n == "%") {
+            if let Ok(p) = cleaned.replace(',', ".").parse::<f64>() {
+                if (0.0..=100.0).contains(&p) {
+                    tip_pct = p;
+                    continue;
+                }
+            }
+        }
+        let next_is_people = tokens.get(idx + 1).is_some_and(|&n| {
+            matches!(
+                n,
+                "personne" | "personnes" | "pers" | "people" | "gens" | "convives" | "parts"
+            )
+        });
+        let prev_is_split = idx > 0 && matches!(tokens[idx - 1], "a" | "entre" | "pour" | "by");
+        let num_str = cleaned
+            .trim_end_matches('€')
+            .trim_end_matches("eur")
+            .trim_end_matches('$');
+        if let Ok(v) = num_str.replace(',', ".").parse::<f64>() {
+            if !v.is_finite() || v <= 0.0 {
+                continue;
+            }
+            if (next_is_people || (prev_is_split && bill.is_some()))
+                && (1.0..=20.0).contains(&v)
+                && (v - v.round()).abs() < 1e-6
+            {
+                people = v.round() as u32;
+            } else if bill.is_none() {
+                bill = Some(v);
+            } else if people == 1 && (2.0..=20.0).contains(&v) && (v - v.round()).abs() < 1e-6 {
+                people = v.round() as u32;
+            }
+        }
+    }
+
+    let bill_amount = bill.unwrap_or(64.0).clamp(1.0, 50_000.0);
+    let tip_amount = bill_amount * (tip_pct / 100.0);
+    let total = bill_amount + tip_amount;
+    let per_person = total / f64::from(people.max(1));
+    let (slider_min, slider_max, slider_step) = compute_slider_range(bill_amount);
+    let _ = norm;
+
+    let expression = if people > 1 {
+        format!(
+            "{} € + {} % · {} pers.",
+            format_fr_number(bill_amount, 2),
+            format_fr_number(tip_pct, 1),
+            people
+        )
+    } else {
+        format!(
+            "{} € + {} %",
+            format_fr_number(bill_amount, 2),
+            format_fr_number(tip_pct, 1)
+        )
+    };
+
+    let result_display = if people > 1 {
+        format!("{} €", format_fr_number(per_person, 2))
+    } else {
+        format!("{} €", format_fr_number(total, 2))
+    };
+
+    let mut formula_steps = vec![
+        format!("Addition initiale : {} €", format_fr_number(bill_amount, 2)),
+        format!(
+            "Pourboire ({} %) : {} €",
+            format_fr_number(tip_pct, 1),
+            format_fr_number(tip_amount, 2)
+        ),
+        format!("Total avec pourboire : {} €", format_fr_number(total, 2)),
+    ];
+    if people > 1 {
+        formula_steps.push(format!(
+            "Part par personne ({people} convives) : {} €",
+            format_fr_number(per_person, 2)
+        ));
+    }
+
+    let calc = CalculatorCard {
+        title: "Calculateur de pourboire".to_string(),
+        expression,
+        result_display,
+        unit: Some(if people > 1 {
+            "/ pers.".to_string()
+        } else {
+            "total".to_string()
+        }),
+        mode: "tip".to_string(),
+        formula_steps,
+        sliders: vec![
+            CalcSlider {
+                id: "amount".to_string(),
+                label: "Addition".to_string(),
+                value: bill_amount,
+                min: slider_min,
+                max: slider_max,
+                step: slider_step,
+                unit: "€".to_string(),
+            },
+            CalcSlider {
+                id: "tip_pct".to_string(),
+                label: "Pourboire".to_string(),
+                value: tip_pct,
+                min: 0.0,
+                max: 35.0_f64.max(tip_pct),
+                step: 1.0,
+                unit: "%".to_string(),
+            },
+            CalcSlider {
+                id: "people".to_string(),
+                label: "Convives".to_string(),
+                value: f64::from(people),
+                min: 1.0,
+                max: 12.0_f64.max(f64::from(people)),
+                step: 1.0,
+                unit: "pers.".to_string(),
+            },
+        ],
+    };
+
+    let chips = ActionChipRow {
+        chips: vec![
+            ActionChip {
+                id: "tip_10".to_string(),
+                label: "Tester 10 %".to_string(),
+                intent_command: format!("pourboire 10% sur {}", bill_amount.round() as i64),
+                tone: SemanticTone::Neutral,
+            },
+            ActionChip {
+                id: "tip_20".to_string(),
+                label: "Tester 20 %".to_string(),
+                intent_command: format!("pourboire 20% sur {}", bill_amount.round() as i64),
+                tone: SemanticTone::Action,
+            },
+        ],
+    };
+
+    Some(CardSchema {
+        card_id,
+        title: "Pourboire & Partage".to_string(),
+        subtitle: Some("Service, total et part par convive · Ajustez en direct".to_string()),
+        layer: CardLayer::EphemeralStack,
+        master_kind: None,
+        tone: SemanticTone::Finance,
+        ttl_seconds: Some(900),
+        revision: 1,
+        nodes: vec![
+            PrimitiveNode::CalculatorCard(calc),
+            PrimitiveNode::ActionChipRow(chips),
+        ],
+    })
+}
+
+// ============================================================================
+// 3. Currency Conversion
 // ============================================================================
 
 #[derive(Debug, Clone, Copy)]
@@ -437,7 +641,24 @@ fn match_currency_token(tok: &str) -> Option<CurrencyMeta> {
     CURRENCIES.iter().copied().find(|c| c.code == code)
 }
 
-fn try_parse_currency(norm: &str, tokens: &[&str], card_id: u64) -> Option<CardSchema> {
+fn resolve_per_eur(meta: CurrencyMeta, live_fx_rates: Option<&[(String, f64)]>) -> (f64, bool) {
+    if let Some(rates) = live_fx_rates {
+        if let Some((_, rate)) = rates
+            .iter()
+            .find(|(code, r)| code.eq_ignore_ascii_case(meta.code) && r.is_finite() && *r > 0.0)
+        {
+            return (*rate, true);
+        }
+    }
+    (meta.per_eur, false)
+}
+
+fn try_parse_currency(
+    norm: &str,
+    tokens: &[&str],
+    card_id: u64,
+    live_fx_rates: Option<&[(String, f64)]>,
+) -> Option<CardSchema> {
     let mut found_currencies = Vec::new();
     let mut amount: Option<f64> = None;
 
@@ -474,7 +695,10 @@ fn try_parse_currency(norm: &str, tokens: &[&str], card_id: u64) -> Option<CardS
     }
 
     let amount = amount.unwrap_or(100.0);
-    let rate = to.per_eur / from.per_eur;
+    let (from_per_eur, from_live) = resolve_per_eur(from, live_fx_rates);
+    let (to_per_eur, to_live) = resolve_per_eur(to, live_fx_rates);
+    let used_live_ecb = from_live || to_live;
+    let rate = to_per_eur / from_per_eur;
     let converted = amount * rate;
 
     let (slider_min, slider_max, slider_step) = compute_slider_range(amount);
@@ -485,6 +709,11 @@ fn try_parse_currency(norm: &str, tokens: &[&str], card_id: u64) -> Option<CardS
         to.code
     );
     let result_display = format!("{} {}", format_fr_number(converted, to.decimals), to.symbol);
+    let rate_label = if used_live_ecb {
+        "Taux BCE en direct"
+    } else {
+        "Taux de référence"
+    };
 
     let calc = CalculatorCard {
         title: format!("Conversion {} → {}", from.code, to.code),
@@ -494,7 +723,7 @@ fn try_parse_currency(norm: &str, tokens: &[&str], card_id: u64) -> Option<CardS
         mode: "currency".to_string(),
         formula_steps: vec![
             format!(
-                "Taux de référence : 1 {} = {} {}",
+                "{rate_label} : 1 {} = {} {}",
                 from.code,
                 format_rate(rate),
                 to.code
@@ -544,10 +773,16 @@ fn try_parse_currency(norm: &str, tokens: &[&str], card_id: u64) -> Option<CardS
         ],
     };
 
+    let card_subtitle = if used_live_ecb {
+        "Taux BCE (Frankfurter) en direct · Curseur instantané"
+    } else {
+        "Taux interbancaire indicatif · Curseur instantané"
+    };
+
     Some(CardSchema {
         card_id,
         title: format!("Convertisseur {} · {}", from.code, to.code),
-        subtitle: Some("Taux interbancaire indicatif · Curseur instantané".to_string()),
+        subtitle: Some(card_subtitle.to_string()),
         layer: CardLayer::EphemeralStack,
         master_kind: None,
         tone: SemanticTone::Finance,
@@ -997,11 +1232,47 @@ fn try_parse_percentage_phrase(norm: &str, card_id: u64) -> Option<CardSchema> {
 }
 
 // ============================================================================
-// 6. Recursive-Descent Arithmetic Expression Parser
+// 7. Safe Recursive-Descent Arithmetic Expression Evaluator
 // ============================================================================
 
+const MAX_EXPR_DEPTH: usize = 64;
+
+/// Safely evaluates a mathematical expression supporting `+`, `-`, `*`, `/`, `^` (power),
+/// parentheses, postfix `%`, unary `+/-`, and safe functions (`sqrt`, `abs`, `round`, `floor`, `ceil`).
+///
+/// Enforces a strict recursion depth cap (`64`) and rejects division by zero, negative `sqrt`,
+/// trailing tokens, and non-finite (`NaN`/`Inf`) results.
+pub fn evaluate_expression(raw: &str) -> Result<f64, String> {
+    let cleaned = raw
+        .trim()
+        .replace('×', "*")
+        .replace('÷', "/")
+        .replace(',', ".");
+    if cleaned.is_empty() {
+        return Err("expression is empty".to_string());
+    }
+    if cleaned.len() > 256 {
+        return Err("expression exceeds maximum length (256)".to_string());
+    }
+    let mut parser = ExprParser::new(&cleaned);
+    let value = parser
+        .parse_expr(0)
+        .ok_or_else(|| "invalid arithmetic expression".to_string())?;
+    parser.skip_ws();
+    if parser.pos != parser.bytes.len() {
+        return Err(format!(
+            "unexpected trailing token at byte {}",
+            parser.pos
+        ));
+    }
+    if !value.is_finite() {
+        return Err("expression evaluated to non-finite value".to_string());
+    }
+    Ok(value)
+}
+
 fn try_parse_arithmetic(raw: &str, norm: &str, card_id: u64) -> Option<CardSchema> {
-    let mut expr = norm
+    let expr = norm
         .trim_start_matches("calcule ")
         .trim_start_matches("calculer ")
         .trim_start_matches("calcul ")
@@ -1011,31 +1282,26 @@ fn try_parse_arithmetic(raw: &str, norm: &str, card_id: u64) -> Option<CardSchem
         .trim()
         .to_string();
 
-    // Must contain at least one explicit math operator so we don't catch bare numbers or timestamps.
+    let has_safe_fn = ["sqrt(", "abs(", "round(", "floor(", "ceil("]
+        .iter()
+        .any(|f| expr.contains(f));
     let has_operator = expr
         .chars()
-        .any(|c| matches!(c, '+' | '-' | '*' | '/' | '×' | '÷'));
-    if !has_operator {
+        .any(|c| matches!(c, '+' | '-' | '*' | '/' | '^' | '×' | '÷'));
+    if !has_operator && !has_safe_fn {
         return None;
     }
 
-    // Reject date-like or hyphenated French prose (e.g. "champs-elysees", "aide-moi", "2026-12-25")
-    if expr.chars().any(|c| c.is_ascii_alphabetic() && c != 'x') {
+    // Reject ISO dates like "2026-12-25" (two hyphens with no other operators/parens/functions)
+    if !has_safe_fn
+        && expr.matches('-').count() == 2
+        && !expr.chars().any(|c| matches!(c, '+' | '*' | '/' | '^' | '(' | ')'))
+        && expr.split('-').all(|p| p.trim().len() >= 2 && p.trim().bytes().all(|b| b.is_ascii_digit()))
+    {
         return None;
     }
 
-    expr = expr
-        .replace('×', "*")
-        .replace('÷', "/")
-        .replace('x', "*")
-        .replace(',', ".");
-
-    let mut parser = ExprParser::new(&expr);
-    let value = parser.parse_expr()?;
-    parser.skip_ws();
-    if parser.pos != parser.bytes.len() || !value.is_finite() {
-        return None;
-    }
+    let value = evaluate_expression(&expr).ok()?;
 
     let clean_display_expr = raw
         .trim()
@@ -1102,18 +1368,21 @@ impl<'a> ExprParser<'a> {
         self.bytes.get(self.pos).copied()
     }
 
-    fn parse_expr(&mut self) -> Option<f64> {
-        let mut lhs = self.parse_term()?;
+    fn parse_expr(&mut self, depth: usize) -> Option<f64> {
+        if depth > MAX_EXPR_DEPTH {
+            return None;
+        }
+        let mut lhs = self.parse_term(depth + 1)?;
         while let Some(op) = self.peek() {
             match op {
                 b'+' => {
                     self.pos += 1;
-                    let rhs = self.parse_term()?;
+                    let rhs = self.parse_term(depth + 1)?;
                     lhs += rhs;
                 }
                 b'-' => {
                     self.pos += 1;
-                    let rhs = self.parse_term()?;
+                    let rhs = self.parse_term(depth + 1)?;
                     lhs -= rhs;
                 }
                 _ => break,
@@ -1122,18 +1391,21 @@ impl<'a> ExprParser<'a> {
         Some(lhs)
     }
 
-    fn parse_term(&mut self) -> Option<f64> {
-        let mut lhs = self.parse_unary()?;
+    fn parse_term(&mut self, depth: usize) -> Option<f64> {
+        if depth > MAX_EXPR_DEPTH {
+            return None;
+        }
+        let mut lhs = self.parse_power(depth + 1)?;
         while let Some(op) = self.peek() {
             match op {
-                b'*' => {
+                b'*' | b'x' | b'X' => {
                     self.pos += 1;
-                    let rhs = self.parse_unary()?;
+                    let rhs = self.parse_power(depth + 1)?;
                     lhs *= rhs;
                 }
                 b'/' => {
                     self.pos += 1;
-                    let rhs = self.parse_unary()?;
+                    let rhs = self.parse_power(depth + 1)?;
                     if rhs.abs() < 1e-12 {
                         return None;
                     }
@@ -1145,29 +1417,88 @@ impl<'a> ExprParser<'a> {
         Some(lhs)
     }
 
-    fn parse_unary(&mut self) -> Option<f64> {
-        match self.peek()? {
-            b'+' => {
-                self.pos += 1;
-                self.parse_unary()
+    fn parse_power(&mut self, depth: usize) -> Option<f64> {
+        if depth > MAX_EXPR_DEPTH {
+            return None;
+        }
+        let base = self.parse_unary(depth + 1)?;
+        if self.peek() == Some(b'^') {
+            self.pos += 1;
+            let exp = self.parse_power(depth + 1)?;
+            let res = base.powf(exp);
+            if !res.is_finite() {
+                return None;
             }
-            b'-' => {
-                self.pos += 1;
-                Some(-self.parse_unary()?)
-            }
-            _ => self.parse_primary(),
+            Some(res)
+        } else {
+            Some(base)
         }
     }
 
-    fn parse_primary(&mut self) -> Option<f64> {
-        if self.peek()? == b'(' {
+    fn parse_unary(&mut self, depth: usize) -> Option<f64> {
+        if depth > MAX_EXPR_DEPTH {
+            return None;
+        }
+        match self.peek()? {
+            b'+' => {
+                self.pos += 1;
+                self.parse_unary(depth + 1)
+            }
+            b'-' => {
+                self.pos += 1;
+                Some(-self.parse_unary(depth + 1)?)
+            }
+            _ => self.parse_primary(depth + 1),
+        }
+    }
+
+    fn parse_primary(&mut self, depth: usize) -> Option<f64> {
+        if depth > MAX_EXPR_DEPTH {
+            return None;
+        }
+        let next = self.peek()?;
+        if next == b'(' {
             self.pos += 1;
-            let val = self.parse_expr()?;
+            let val = self.parse_expr(depth + 1)?;
             if self.peek()? != b')' {
                 return None;
             }
             self.pos += 1;
             return Some(val);
+        }
+
+        // Safe math functions: sqrt(...), abs(...), round(...), floor(...), ceil(...)
+        if next.is_ascii_alphabetic() {
+            let start = self.pos;
+            while self.pos < self.bytes.len() && self.bytes[self.pos].is_ascii_alphabetic() {
+                self.pos += 1;
+            }
+            let ident = std::str::from_utf8(&self.bytes[start..self.pos])
+                .ok()?
+                .to_ascii_lowercase();
+            if self.peek()? != b'(' {
+                return None;
+            }
+            self.pos += 1;
+            let arg = self.parse_expr(depth + 1)?;
+            if self.peek()? != b')' {
+                return None;
+            }
+            self.pos += 1;
+            let res = match ident.as_str() {
+                "sqrt" => {
+                    if arg < 0.0 {
+                        return None;
+                    }
+                    arg.sqrt()
+                }
+                "abs" => arg.abs(),
+                "round" => arg.round(),
+                "floor" => arg.floor(),
+                "ceil" => arg.ceil(),
+                _ => return None,
+            };
+            return res.is_finite().then_some(res);
         }
 
         self.skip_ws();

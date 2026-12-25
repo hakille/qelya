@@ -248,6 +248,16 @@ pub struct GatewayMetricsSnapshot {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SubsystemHealthDto {
+    pub ledger: String,
+    pub auth: String,
+    pub ai_router: String,
+    pub mcp_hub: String,
+    pub proactive: String,
+    pub storage: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HealthResponse {
     pub status: String,
     pub service: String,
@@ -257,6 +267,10 @@ pub struct HealthResponse {
     pub quic_port: u16,
     pub ledger_balanced: bool,
     pub uptime_seconds: u64,
+    pub active_sessions: usize,
+    pub active_ws_connections: u64,
+    pub storage_backend: String,
+    pub subsystems: SubsystemHealthDto,
     pub metrics: GatewayMetricsSnapshot,
 }
 
@@ -823,6 +837,113 @@ pub struct RecentCardEntry {
 pub struct HistoryListResponse {
     pub recent_cards: Vec<RecentCardEntry>,
     pub count: usize,
+}
+
+// ============================================================================
+// Qelya v0.5.0 Production APIs: Ledger Transfer, Persisted Cards, Analytics, FX
+// ============================================================================
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct LedgerTransferRequest {
+    #[serde(alias = "recipient")]
+    pub recipient_name: String,
+    pub amount_minor: i64,
+    #[serde(default = "default_currency")]
+    pub currency: String,
+    #[serde(default)]
+    pub memo: Option<String>,
+    #[serde(default)]
+    pub category: Option<String>,
+    #[serde(default)]
+    pub idempotency_key: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LedgerBalancesDto {
+    pub checking_minor: i64,
+    pub vault_reserved_minor: i64,
+    pub remaining_to_live_minor: i64,
+    pub currency: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LedgerTransferResponse {
+    pub transfer_id: String,
+    pub recipient_name: String,
+    pub amount_minor: i64,
+    pub currency: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub memo: Option<String>,
+    pub receipt_hash: String,
+    pub signature_hex: String,
+    pub device_pubkey_hex: String,
+    pub journal_entry_id: String,
+    pub settled_at: String,
+    pub ledger_balanced: bool,
+    pub balances: LedgerBalancesDto,
+    pub master_deck: MasterDeckStateDto,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct PersistCardRequest {
+    pub card: CardSchema,
+    #[serde(default)]
+    pub pinned: bool,
+    #[serde(default)]
+    pub source: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PersistedCardResponse {
+    pub id: String,
+    pub share_url: String,
+    pub source: String,
+    pub pinned: bool,
+    pub created_at: String,
+    pub card: CardSchema,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PersistedCardsListResponse {
+    pub cards: Vec<PersistedCardResponse>,
+    pub count: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DailySpendingPointDto {
+    pub day_label: String,
+    pub date: String,
+    pub amount_minor: i64,
+    pub tx_count: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SpendingCategoryDto {
+    pub category: String,
+    pub amount_minor: i64,
+    pub percentage: f64,
+    pub color_token: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SpendingAnalyticsResponse {
+    pub currency: String,
+    pub total_7d_minor: i64,
+    pub daily_average_minor: i64,
+    pub active_subscriptions_monthly_minor: i64,
+    pub frozen_subscriptions_monthly_minor: i64,
+    pub remaining_to_live_minor: i64,
+    pub daily_series: Vec<DailySpendingPointDto>,
+    pub categories: Vec<SpendingCategoryDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FxRatesResponse {
+    pub base: String,
+    pub source: String,
+    pub live: bool,
+    pub updated_at: String,
+    pub rates: std::collections::BTreeMap<String, f64>,
 }
 
 // ============================================================================

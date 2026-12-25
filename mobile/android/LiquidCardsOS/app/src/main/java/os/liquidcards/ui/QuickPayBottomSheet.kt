@@ -380,22 +380,77 @@ fun QuickPayBottomSheet(
 }
 
 // ============================================================================
-// Interactive 3D-Tilting OLED Titanium Virtual Card + Frost Freeze Animation
+// Interactive 3D-Tilting OLED Titanium Virtual Card + Gyro/Tilt Parallax Shimmer
+// + Qelya Mark + NFC Wave + Tap-to-Reveal PAN/CVV & Copy Toast
 // ============================================================================
 
 @Composable
 fun InteractiveTitaniumVirtualCard(
     card: SingleUseVirtualCard,
     showFullDetails: Boolean,
+    allowInlineReveal: Boolean = false,
     onClick: (() -> Unit)? = null,
+    onCopiedFeedback: ((String) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val clipboard = LocalClipboardManager.current
     val density = LocalDensity.current.density
-    var targetRotX by remember { mutableFloatStateOf(0f) }
-    var targetRotY by remember { mutableFloatStateOf(0f) }
 
-    val rotX by animateFloatAsState(targetValue = targetRotX, animationSpec = LiquidTokens.Motion.microTapSpec(), label = "cardRotX")
-    val rotY by animateFloatAsState(targetValue = targetRotY, animationSpec = LiquidTokens.Motion.microTapSpec(), label = "cardRotY")
+    var inlineRevealed by remember(card.cardId) { mutableStateOf(false) }
+    val detailsVisible = showFullDetails || (allowInlineReveal && inlineRevealed)
+    var copiedBadge by remember(card.cardId) { mutableStateOf(false) }
+
+    var dragRotX by remember { mutableFloatStateOf(0f) }
+    var dragRotY by remember { mutableFloatStateOf(0f) }
+    var sensorTiltX by remember { mutableFloatStateOf(0f) }
+    var sensorTiltY by remember { mutableFloatStateOf(0f) }
+
+    // Real phone tilt/accelerometer parallax metallic shimmer (safely unregistered on dispose)
+    androidx.compose.runtime.DisposableEffect(context) {
+        val sensorManager = context.getSystemService(android.content.Context.SENSOR_SERVICE) as? android.hardware.SensorManager
+        val sensor = sensorManager?.getDefaultSensor(android.hardware.Sensor.TYPE_GRAVITY)
+            ?: sensorManager?.getDefaultSensor(android.hardware.Sensor.TYPE_ACCELEROMETER)
+
+        val listener = object : android.hardware.SensorEventListener {
+            override fun onSensorChanged(event: android.hardware.SensorEvent?) {
+                val values = event?.values ?: return
+                if (values.size >= 2) {
+                    val nx = (values[0] / 9.81f).coerceIn(-1f, 1f)
+                    val ny = ((values[1] - 4.5f) / 9.81f).coerceIn(-1f, 1f)
+                    sensorTiltY = sensorTiltY * 0.82f + (-nx * 6.5f) * 0.18f
+                    sensorTiltX = sensorTiltX * 0.82f + (ny * 5.0f) * 0.18f
+                }
+            }
+
+            override fun onAccuracyChanged(sensor: android.hardware.Sensor?, accuracy: Int) = Unit
+        }
+
+        if (sensorManager != null && sensor != null) {
+            runCatching {
+                sensorManager.registerListener(listener, sensor, android.hardware.SensorManager.SENSOR_DELAY_UI)
+            }
+        }
+
+        onDispose {
+            runCatching {
+                sensorManager?.unregisterListener(listener)
+            }
+        }
+    }
+
+    androidx.compose.runtime.LaunchedEffect(copiedBadge) {
+        if (copiedBadge) {
+            kotlinx.coroutines.delay(2_200L)
+            copiedBadge = false
+        }
+    }
+
+    val combinedRotX = (dragRotX + sensorTiltX).coerceIn(-12f, 12f)
+    val combinedRotY = (dragRotY + sensorTiltY).coerceIn(-14f, 14f)
+
+    val rotX by animateFloatAsState(targetValue = combinedRotX, animationSpec = LiquidTokens.Motion.microTapSpec(), label = "cardRotX")
+    val rotY by animateFloatAsState(targetValue = combinedRotY, animationSpec = LiquidTokens.Motion.microTapSpec(), label = "cardRotY")
     val frostAlpha by animateFloatAsState(
         targetValue = if (card.isFrozen) 0.34f else 0f,
         animationSpec = LiquidTokens.Motion.ephemeralPresentSpec(),
@@ -406,52 +461,95 @@ fun InteractiveTitaniumVirtualCard(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .aspectRatio(1.68f)
+            .aspectRatio(1.66f)
             .graphicsLayer {
                 rotationX = rotX
                 rotationY = rotY
-                cameraDistance = 12f * density
+                cameraDistance = 14f * density
             }
             .clip(cardShape)
             .background(
                 Brush.linearGradient(
                     colors = listOf(
                         LiquidTokens.Colors.CardSurfaceElevated,
-                        LiquidTokens.Colors.CanvasBackground,
+                        Color(0xFF0E1629),
                         LiquidTokens.Colors.CardSurface
                     )
                 )
             )
             .border(
                 width = 1.dp,
-                color = if (card.isFrozen) LiquidTokens.Colors.AccentAction else LiquidTokens.Colors.CardBorder,
+                brush = Brush.linearGradient(
+                    colors = if (card.isFrozen) {
+                        listOf(LiquidTokens.Colors.AccentAction, LiquidTokens.Colors.AccentAction.copy(alpha = 0.4f))
+                    } else {
+                        listOf(
+                            LiquidTokens.Colors.TextPrimary.copy(alpha = 0.22f),
+                            LiquidTokens.Colors.CardBorder,
+                            LiquidTokens.Colors.PillarArgent.copy(alpha = 0.32f)
+                        )
+                    }
+                ),
                 shape = cardShape
             )
             .pointerInput(card.cardId) {
                 detectDragGestures(
                     onDragEnd = {
-                        targetRotX = 0f
-                        targetRotY = 0f
+                        dragRotX = 0f
+                        dragRotY = 0f
                     },
                     onDragCancel = {
-                        targetRotX = 0f
-                        targetRotY = 0f
+                        dragRotX = 0f
+                        dragRotY = 0f
                     },
                     onDrag = { _, dragAmount ->
-                        targetRotY = (targetRotY + dragAmount.x * 0.12f).coerceIn(-12f, 12f)
-                        targetRotX = (targetRotX - dragAmount.y * 0.12f).coerceIn(-10f, 10f)
+                        dragRotY = (dragRotY + dragAmount.x * 0.12f).coerceIn(-10f, 10f)
+                        dragRotX = (dragRotX - dragAmount.y * 0.12f).coerceIn(-8f, 8f)
                     }
                 )
             }
-            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+            .clickable {
+                if (allowInlineReveal) {
+                    inlineRevealed = !inlineRevealed
+                } else {
+                    onClick?.invoke()
+                }
+            }
     ) {
-        // Subtle metallic specular reflection line
+        // Metallic titanium parallax specular sheen + subtle brushed diagonal band
         Canvas(modifier = Modifier.fillMaxSize()) {
-            drawCircle(
-                color = LiquidTokens.Colors.AccentAction.copy(alpha = 0.10f),
-                radius = size.width * 0.45f,
-                center = Offset(size.width * (0.85f + rotY * 0.01f), size.height * (0.20f - rotX * 0.01f))
+            val shimmerCenter = Offset(
+                x = size.width * (0.72f + rotY * 0.025f),
+                y = size.height * (0.24f - rotX * 0.022f)
             )
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(
+                        LiquidTokens.Colors.AccentAction.copy(alpha = 0.18f),
+                        LiquidTokens.Colors.PillarArgent.copy(alpha = 0.09f),
+                        Color.Transparent
+                    ),
+                    center = shimmerCenter,
+                    radius = size.width * 0.58f
+                ),
+                radius = size.width * 0.58f,
+                center = shimmerCenter
+            )
+
+            // Diagonal titanium sheen line driven by tilt
+            val bandShift = (rotY / 14f) * size.width * 0.32f
+            drawRect(
+                brush = Brush.linearGradient(
+                    colors = listOf(
+                        Color.Transparent,
+                        LiquidTokens.Colors.TextPrimary.copy(alpha = 0.07f),
+                        Color.Transparent
+                    ),
+                    start = Offset(size.width * 0.15f + bandShift, 0f),
+                    end = Offset(size.width * 0.65f + bandShift, size.height)
+                )
+            )
+
             if (frostAlpha > 0.01f) {
                 drawRect(
                     brush = Brush.linearGradient(
@@ -470,39 +568,108 @@ fun InteractiveTitaniumVirtualCard(
                 .padding(18.dp),
             verticalArrangement = Arrangement.SpaceBetween
         ) {
+            // Top Row: Qelya Concept A Brand Mark + Merchant Label | NFC Wave + TITANE Badge
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Icon(Icons.Filled.CreditCard, contentDescription = null, tint = LiquidTokens.Colors.TextPrimary, modifier = Modifier.size(18.dp))
-                    Text(card.merchantName, style = LiquidTokens.TypographyTokens.Caption, color = LiquidTokens.Colors.TextSecondary)
+                    os.liquidcards.design.QelyaBrandMark(size = 24.dp, isLive = !card.isFrozen, animateShimmer = false)
+                    Text(
+                        text = card.merchantName,
+                        style = LiquidTokens.TypographyTokens.Caption,
+                        color = LiquidTokens.Colors.TextPrimary
+                    )
                 }
 
-                Box(
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .background(
-                            if (card.isFrozen) LiquidTokens.Colors.AccentAction.copy(alpha = 0.25f)
-                            else LiquidTokens.Colors.AccentFinance.copy(alpha = 0.16f)
-                        )
-                        .padding(horizontal = 9.dp, vertical = 3.dp)
-                ) {
-                    Text(
-                        text = if (card.isFrozen) "GELÉE" else "TITANE",
-                        style = LiquidTokens.TypographyTokens.Eyebrow,
-                        color = if (card.isFrozen) LiquidTokens.Colors.TextPrimary else LiquidTokens.Colors.AccentFinance
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(
+                        imageVector = Icons.Filled.Nfc,
+                        contentDescription = "Sans-contact NFC",
+                        tint = LiquidTokens.Colors.TextSecondary,
+                        modifier = Modifier.size(16.dp)
                     )
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(
+                                if (card.isFrozen) LiquidTokens.Colors.AccentAction.copy(alpha = 0.25f)
+                                else LiquidTokens.Colors.AccentFinance.copy(alpha = 0.16f)
+                            )
+                            .padding(horizontal = 9.dp, vertical = 3.dp)
+                    ) {
+                        Text(
+                            text = if (card.isFrozen) "GELÉE" else "TITANE",
+                            style = LiquidTokens.TypographyTokens.Eyebrow,
+                            color = if (card.isFrozen) LiquidTokens.Colors.TextPrimary else LiquidTokens.Colors.AccentFinance
+                        )
+                    }
                 }
             }
 
-            Text(
-                text = if (showFullDetails) card.fullPan else card.maskedPan,
-                style = LiquidTokens.TypographyTokens.CardTitle.copy(letterSpacing = 1.6.sp),
-                color = LiquidTokens.Colors.TextPrimary
-            )
+            // Middle Row: PAN + Inline Reveal/Copy Pill
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = if (detailsVisible) card.fullPan else card.maskedPan,
+                    style = LiquidTokens.TypographyTokens.CardTitle.copy(letterSpacing = 1.4.sp, fontSize = 18.sp),
+                    color = LiquidTokens.Colors.TextPrimary
+                )
 
+                if (allowInlineReveal) {
+                    Row(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(
+                                if (copiedBadge) LiquidTokens.Colors.AccentFinance.copy(alpha = 0.22f)
+                                else LiquidTokens.Colors.CanvasBackground.copy(alpha = 0.68f)
+                            )
+                            .border(
+                                1.dp,
+                                if (copiedBadge) LiquidTokens.Colors.AccentFinance else LiquidTokens.Colors.CardBorder,
+                                CircleShape
+                            )
+                            .clickable {
+                                if (detailsVisible) {
+                                    clipboard.setText(AnnotatedString(card.fullPan.replace(" ", "")))
+                                    copiedBadge = true
+                                    onCopiedFeedback?.invoke("Numéro de carte copié")
+                                } else {
+                                    inlineRevealed = true
+                                }
+                            }
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = when {
+                                copiedBadge -> Icons.Filled.Check
+                                detailsVisible -> Icons.Filled.ContentCopy
+                                else -> Icons.Filled.Visibility
+                            },
+                            contentDescription = if (detailsVisible) "Copier le numéro" else "Afficher les numéros",
+                            tint = if (copiedBadge) LiquidTokens.Colors.AccentFinance else LiquidTokens.Colors.TextPrimary,
+                            modifier = Modifier.size(13.dp)
+                        )
+                        Text(
+                            text = when {
+                                copiedBadge -> "Copié"
+                                detailsVisible -> "Copier"
+                                else -> "Voir"
+                            },
+                            style = LiquidTokens.TypographyTokens.MonoTelemetry,
+                            color = if (copiedBadge) LiquidTokens.Colors.AccentFinance else LiquidTokens.Colors.TextPrimary
+                        )
+                    }
+                }
+            }
+
+            // Bottom Row: Holder, Expiry, CVV
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -519,7 +686,7 @@ fun InteractiveTitaniumVirtualCard(
                     }
                     Column(horizontalAlignment = Alignment.End) {
                         Text("CVV", style = LiquidTokens.TypographyTokens.Eyebrow, color = LiquidTokens.Colors.TextSecondary)
-                        Text(if (showFullDetails) card.cvv else "•••", style = LiquidTokens.TypographyTokens.NumericBody, color = LiquidTokens.Colors.TextPrimary)
+                        Text(if (detailsVisible) card.cvv else "•••", style = LiquidTokens.TypographyTokens.NumericBody, color = LiquidTokens.Colors.TextPrimary)
                     }
                 }
             }

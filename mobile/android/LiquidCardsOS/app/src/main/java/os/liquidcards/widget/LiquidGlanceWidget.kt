@@ -31,23 +31,31 @@ import androidx.glance.text.TextStyle
 import androidx.glance.unit.ColorProvider
 import os.liquidcards.core.LiquidCurrency
 import os.liquidcards.core.LocalLiquidCoreBridge
+import os.liquidcards.core.QelyaLocalStore
 import os.liquidcards.ui.LiquidMainActivity
+import kotlin.math.max
 
 /**
- * Jetpack Glance Home Screen Widget for Liquid Cards.
+ * Jetpack Glance Home Screen Widget for Qelya v0.5.0.
  *
  * Displays:
- * - Live `Reste-à-vivre` balance in OLED Emerald (`#10B981`)
- * - Next Living Timeline event (`13:00 · Déjeuner Design`)
- * - 1-tap deep links directly into Telegraphic Omni-Input (`liquidcards://omni`)
- *   and L'Œil Camera Vision (`liquidcards://vision`).
+ * - Live persisted `Reste-à-vivre` balance in OLED Emerald (`#10B981`)
+ * - Next Living Timeline event
+ * - 1-tap deep links directly into Telegraphic Omni-Input (`qelya://omni`)
+ *   and L'Œil Camera Vision (`qelya://vision`).
  */
 class LiquidGlanceWidget : GlanceAppWidget() {
 
     override suspend fun provideGlance(context: Context, id: GlanceId) {
         val vault = LocalLiquidCoreBridge.defaultVaultState()
+        val snapshot = runCatching { QelyaLocalStore(context).loadSnapshot() }.getOrNull()
+        val remainingMinor = if (snapshot != null) {
+            max(0L, snapshot.checkingBalanceMinor - snapshot.reservedBudgetMinor)
+        } else {
+            vault.remainingToLiveMinor
+        }
         val timeline = LocalLiquidCoreBridge.defaultTimelineState()
-        val remainingText = LiquidCurrency.format(vault.remainingToLiveMinor, vault.currency)
+        val remainingText = LiquidCurrency.format(remainingMinor, vault.currency)
         val nextEvent = timeline.events.firstOrNull()
         val nextEventText = if (nextEvent != null) {
             "${nextEvent.timeLabel} · ${nextEvent.title}"

@@ -43,11 +43,11 @@
   --accent-alert-soft: rgba(245, 158, 11, 0.14);
   --accent-alert-border: rgba(245, 158, 11, 0.38);
 
-  /* Contextual Stage Auras (Deck 0: Cobalt, Deck 1: Cool Sky, Deck 2: Slate-Cyan, Deck 3: Emerald) */
-  --aura-vault: rgba(59, 130, 246, 0.16);
-  --aura-timeline: rgba(56, 189, 248, 0.14);
-  --aura-execution: rgba(100, 116, 139, 0.18);
-  --aura-radar: rgba(16, 185, 129, 0.14);
+  /* Contextual Stage Auras (Deck 0: Emerald, Deck 1: Cyan, Deck 2: Violet, Deck 3: Amber) */
+  --aura-vault: rgba(16, 185, 129, 0.22);
+  --aura-timeline: rgba(6, 182, 212, 0.21);
+  --aura-execution: rgba(139, 92, 246, 0.21);
+  --aura-radar: rgba(245, 158, 11, 0.2);
 
   /* Typography Families */
   --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Segoe UI', sans-serif;

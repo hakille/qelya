@@ -1,0 +1,146 @@
+# =============================================================================
+# Qelya v0.5.0 — Continuous Integration Pipeline
+# Parallel verification for Rust Core (12 crates), Web OS (React/Vite), and
+# Native Android (Kotlin 2.0 / Jetpack Compose / SDK 35)
+# =============================================================================
+
+name: Qelya CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: qelya-ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: "1"
+
+jobs:
+  # ---------------------------------------------------------------------------
+  # Job 1: Rust Core Workspace (12 Crates — Tests, Clippy & #![no_std] Checks)
+  # ---------------------------------------------------------------------------
+  rust-core:
+    name: Rust Core (12 Crates)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install native build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends pkg-config libssl-dev cmake
+
+      - name: Setup Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+
+      - name: Cache Cargo registry, index & build artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Verify #![no_std] foundation crates
+        run: |
+          cargo check -p lcbp-protocol --no-default-features
+          cargo check -p liquid-primitives --no-default-features
+
+      - name: Run full workspace test suite
+        run: cargo test --workspace
+
+      - name: Run Clippy with zero warnings enforced
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+  # ---------------------------------------------------------------------------
+  # Job 2: Web OS Flagship (Node 22 + TypeScript + Vite Production Bundle)
+  # ---------------------------------------------------------------------------
+  web-os:
+    name: Web OS (React + Vite)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: apps/liquid-os-web
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: apps/liquid-os-web/package-lock.json
+
+      - name: Install dependencies (deterministic lockfile)
+        run: npm ci
+
+      - name: Type-check & build production bundle
+        run: npm run build
+
+      - name: Upload Web OS production bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: qelya-web-os-dist
+          path: apps/liquid-os-web/dist
+          retention-days: 7
+
+  # ---------------------------------------------------------------------------
+  # Job 3: Native Android App (JDK 21 + Android SDK 35 + Gradle 8.8)
+  # ---------------------------------------------------------------------------
+  android-app:
+    name: Android App (Compose + SDK 35)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: mobile/android/LiquidCardsOS
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup JDK 21 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Setup Android SDK (API 35)
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android 35 Platform & Build-Tools
+        run: |
+          yes | sdkmanager --licenses >/dev/null 2>&1 || true
+          sdkmanager "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Setup Gradle 8.8 with caching
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.8"
+
+      - name: Run Android unit tests & assemble debug APK
+        run: gradle testDebugUnitTest assembleDebug --no-daemon --stacktrace
+
+      - name: Verify APK signature & package metadata
+        run: |
+          APK_PATH="app/build/outputs/apk/debug/app-debug.apk"
+          "${ANDROID_HOME}/build-tools/35.0.0/apksigner" verify --verbose "${APK_PATH}"
+          "${ANDROID_HOME}/build-tools/35.0.0/aapt2" dump badging "${APK_PATH}" | head -n 5
+
+      - name: Upload Android APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: qelya-android-debug-apk
+          path: mobile/android/LiquidCardsOS/app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 14

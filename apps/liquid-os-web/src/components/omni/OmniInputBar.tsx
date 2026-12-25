@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ArrowUp, History, Mic, ScanEye, Square } from 'lucide-react';
+import { ArrowUp, Bookmark, History, Mic, ScanEye, Square } from 'lucide-react';
 import { tactileFeedback } from '../../lib/haptics';
 import type { CardSchema } from '../../lib/types';
 
@@ -14,7 +14,10 @@ interface OmniInputBarProps {
   onSubmitIntent: (command: string) => void;
   onOpenVision: () => void;
   onOpenRecentCard?: (entry: RecentCardSummary) => void;
+  onOpenHistory?: () => void;
+  onOpenRoutines?: () => void;
   recentCards?: RecentCardSummary[];
+  pinnedCount?: number;
   showRecentInBar?: boolean;
   busy?: boolean;
   placeholder?: string;
@@ -39,16 +42,23 @@ interface OmniSpeechRecognition {
   stop: () => void;
 }
 
-const QUICK_INTENT_PILLS: Array<{ label: string; command: string }> = [
-  { label: 'Météo Paris', command: 'météo paris' },
-  { label: 'Champs-Élysées', command: "c'est quoi les champs-élysées" },
-  { label: 'Emmanuel Macron', command: 'qui est emmanuel macron' },
+const QUICK_INTENT_PILLS: Array<{ label: string; command?: string; action?: 'routines' }> = [
+  { label: 'Météo', command: 'météo paris' },
+  { label: 'Devises & Calcul', command: '100 eur en usd' },
+  { label: 'Savoir', command: "c'est quoi les champs-élysées" },
+  { label: 'Quiz', command: 'quiz culture' },
   { label: 'Crédit 250k', command: 'crédit 250000 sur 20 ans à 3.5%' },
-  { label: 'Quiz Culture', command: 'quiz culture' },
-  { label: 'Split 48 3', command: 'split 48 3' },
-  { label: 'Déjeuner < 15 €', command: 'resto 15e 5min' },
-  { label: 'Mes emails', command: 'mes emails' },
+  { label: 'Partager 48 €', command: 'split 48 3' },
+  { label: 'Routines', action: 'routines' },
   { label: 'Ma journée', command: 'ma journée' },
+];
+
+const ANIMATED_PLACEHOLDERS = [
+  'Dis Qelya…',
+  'Dis Qelya… météo Paris',
+  'Dis Qelya… 100 € en USD',
+  'Dis Qelya… quiz sciences',
+  'Dis Qelya… partager 48 €',
 ];
 
 function stripWakeWord(raw: string): string {
@@ -62,18 +72,30 @@ export const OmniInputBar: React.FC<OmniInputBarProps> = ({
   onSubmitIntent,
   onOpenVision,
   onOpenRecentCard,
+  onOpenHistory,
+  onOpenRoutines,
   recentCards = [],
+  pinnedCount = 0,
   showRecentInBar = false,
   busy = false,
-  placeholder = 'Demandez à Qelya… météo paris, champs-élysées, crédit 250k, split 48 3',
+  placeholder,
 }) => {
   const [value, setValue] = useState('');
   const [eyeHovered, setEyeHovered] = useState(false);
   const [voiceListening, setVoiceListening] = useState(false);
   const [voiceInterim, setVoiceInterim] = useState('');
   const [speechSupported, setSpeechSupported] = useState(true);
+  const [placeholderIdx, setPlaceholderIdx] = useState(0);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const recognitionRef = useRef<OmniSpeechRecognition | null>(null);
+
+  useEffect(() => {
+    if (placeholder) return;
+    const timer = window.setInterval(() => {
+      setPlaceholderIdx((prev) => (prev + 1) % ANIMATED_PLACEHOLDERS.length);
+    }, 3600);
+    return () => window.clearInterval(timer);
+  }, [placeholder]);
 
   const stopVoice = () => {
     if (recognitionRef.current) {
@@ -183,6 +205,10 @@ export const OmniInputBar: React.FC<OmniInputBarProps> = ({
     setValue('');
   };
 
+  const activePlaceholder = voiceListening
+    ? 'Écoute vocale active…'
+    : (placeholder ?? ANIMATED_PLACEHOLDERS[placeholderIdx]);
+
   return (
     <footer className="omni-dock" aria-label="Barre de commande rapide">
       {/* Hands-Free Voice Wake-Word Live Waveform Strip */}
@@ -224,9 +250,25 @@ export const OmniInputBar: React.FC<OmniInputBarProps> = ({
       )}
 
       <div className="omni-suggestions" role="list" aria-label="Actions rapides">
+        {onOpenHistory && (
+          <button
+            type="button"
+            id="omni-pill-history"
+            className={`omni-pill ${pinnedCount > 0 ? 'omni-pill--pinned' : 'omni-pill--recent'}`}
+            disabled={busy}
+            onClick={() => {
+              tactileFeedback.playTap('light');
+              onOpenHistory();
+            }}
+          >
+            <Bookmark size={11} aria-hidden="true" />
+            <span>Favoris{pinnedCount > 0 ? ` (${pinnedCount})` : ''}</span>
+          </button>
+        )}
+
         {showRecentInBar &&
           onOpenRecentCard &&
-          recentCards.slice(0, 2).map((entry) => (
+          recentCards.slice(0, 1).map((entry) => (
             <button
               key={`recent-${entry.card.card_id}`}
               type="button"
@@ -251,7 +293,12 @@ export const OmniInputBar: React.FC<OmniInputBarProps> = ({
             disabled={busy}
             onClick={() => {
               if (voiceListening) stopVoice();
-              onSubmitIntent(pill.command);
+              if (pill.action === 'routines' && onOpenRoutines) {
+                tactileFeedback.playTap('light');
+                onOpenRoutines();
+              } else if (pill.command) {
+                onSubmitIntent(pill.command);
+              }
             }}
           >
             {pill.label}
@@ -269,11 +316,7 @@ export const OmniInputBar: React.FC<OmniInputBarProps> = ({
             id="omni-intent-input"
             type="text"
             className="omni-input"
-            placeholder={
-              voiceListening
-                ? 'Écoute vocale active…'
-                : placeholder
-            }
+            placeholder={activePlaceholder}
             autoComplete="off"
             value={value}
             onChange={(e) => setValue(e.target.value)}
@@ -340,4 +383,3 @@ export const OmniInputBar: React.FC<OmniInputBarProps> = ({
     </footer>
   );
 };
-

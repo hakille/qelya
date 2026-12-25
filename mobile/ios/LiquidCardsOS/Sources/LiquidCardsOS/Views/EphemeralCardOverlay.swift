@@ -1,133 +1,14 @@
-import AVFoundation
-import Speech
 import SwiftUI
-
-// MARK: - Native SFSpeechRecognizer Voice Mutation Controller
-
-@MainActor
-@Observable
-public final class VoiceMutationController {
-    public var isListening: Bool = false
-    public var liveTranscript: String = ""
-    public var permissionDenied: Bool = false
-
-    private var speechRecognizer: SFSpeechRecognizer?
-    private var audioEngine: AVAudioEngine?
-    private var recognitionRequest: SFSpeechAudioBufferRecognitionRequest?
-    private var recognitionTask: SFSpeechRecognitionTask?
-
-    public init() {
-        self.speechRecognizer = SFSpeechRecognizer(locale: Locale(identifier: "fr-FR"))
-    }
-
-    public func toggleListening(onFinalTranscript: @escaping @MainActor (String) -> Void) {
-        if isListening {
-            let captured = liveTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
-            stopListening()
-            if !captured.isEmpty {
-                onFinalTranscript(captured)
-            }
-        } else {
-            startListening(onFinalTranscript: onFinalTranscript)
-        }
-    }
-
-    public func startListening(onFinalTranscript: @escaping @MainActor (String) -> Void) {
-        SFSpeechRecognizer.requestAuthorization { [weak self] status in
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                guard status == .authorized, let recognizer = self.speechRecognizer, recognizer.isAvailable else {
-                    self.permissionDenied = true
-                    self.isListening = false
-                    return
-                }
-                self.beginAudioSession(recognizer: recognizer, onFinalTranscript: onFinalTranscript)
-            }
-        }
-    }
-
-    public func stopListening() {
-        audioEngine?.stop()
-        audioEngine?.inputNode.removeTap(onBus: 0)
-        recognitionRequest?.endAudio()
-        recognitionTask?.cancel()
-        recognitionTask = nil
-        recognitionRequest = nil
-        audioEngine = nil
-        isListening = false
-    }
-
-    private func beginAudioSession(
-        recognizer: SFSpeechRecognizer,
-        onFinalTranscript: @escaping @MainActor (String) -> Void
-    ) {
-        stopListening()
-        do {
-            let audioSession = AVAudioSession.sharedInstance()
-            try audioSession.setCategory(.record, mode: .measurement, options: .duckOthers)
-            try audioSession.setActive(true, options: .notifyOthersOnDeactivation)
-
-            let engine = AVAudioEngine()
-            let request = SFSpeechAudioBufferRecognitionRequest()
-            request.shouldReportPartialResults = true
-
-            let inputNode = engine.inputNode
-            let format = inputNode.outputFormat(forBus: 0)
-            Self.installRecognitionTap(on: inputNode, format: format, request: request)
-
-            engine.prepare()
-            try engine.start()
-
-            self.audioEngine = engine
-            self.recognitionRequest = request
-            self.liveTranscript = ""
-            self.isListening = true
-            self.permissionDenied = false
-
-            self.recognitionTask = recognizer.recognitionTask(with: request) { [weak self] result, error in
-                let formatted = result?.bestTranscription.formattedString
-                let isFinal = result?.isFinal ?? false
-                let hadError = error != nil
-                Task { @MainActor [weak self] in
-                    guard let self else { return }
-                    if let formatted {
-                        self.liveTranscript = formatted
-                        if isFinal {
-                            self.stopListening()
-                            if !formatted.isEmpty {
-                                onFinalTranscript(formatted)
-                            }
-                        }
-                    } else if hadError {
-                        self.stopListening()
-                    }
-                }
-            }
-        } catch {
-            stopListening()
-        }
-    }
-
-    private nonisolated static func installRecognitionTap(
-        on inputNode: AVAudioInputNode,
-        format: AVAudioFormat,
-        request: SFSpeechAudioBufferRecognitionRequest
-    ) {
-        inputNode.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in
-            request.append(buffer)
-        }
-    }
-}
 
 // MARK: - Ephemeral Card Stack Overlay
 
-/// Floating Ephemeral Card Overlay.
+/// Floating Ephemeral Card Overlay (Qelya v0.5.0).
 /// Dispatches all 21 Atomic Pre-Verified Primitives (`0x01..=0x15`) cleanly with zero developer jargon,
-/// swipe-left dissolve physics, and built-in Direct Voice Mutation (`SFSpeechRecognizer` + French chips).
+/// swipe-left dissolve physics, 1-tap Pin/Favorite, and built-in French Voice Mutation (`QelyaSpeechDictationController`).
 public struct EphemeralCardOverlay: View {
     @Bindable var store: LiquidCoreStore
     @State private var dragOffsetX: CGFloat = 0
-    @State private var voiceController = VoiceMutationController()
+    @State private var voiceController = QelyaSpeechDictationController()
 
     public init(store: LiquidCoreStore) {
         self.store = store
@@ -135,6 +16,8 @@ public struct EphemeralCardOverlay: View {
 
     public var body: some View {
         if let card = store.ephemeralStack.last {
+            let isPinned = store.isCardPinned(card.cardId)
+
             ZStack {
                 LiquidTokens.Colors.overlayScrim
                     .ignoresSafeArea()
@@ -164,17 +47,46 @@ public struct EphemeralCardOverlay: View {
 
                         Spacer()
 
-                        Button {
-                            dissolveCard()
-                        } label: {
-                            Image(systemName: "xmark")
-                                .font(.system(size: 13, weight: .bold))
-                                .foregroundStyle(LiquidTokens.Colors.textSecondary)
-                                .frame(width: 32, height: 32)
-                                .background(Circle().fill(LiquidTokens.Colors.cardElevated))
-                                .overlay(Circle().strokeBorder(LiquidTokens.Colors.cardBorder, lineWidth: 1))
+                        HStack(spacing: 8) {
+                            Button {
+                                withAnimation(LiquidTokens.Motion.microTap) {
+                                    store.togglePinCard(card.cardId)
+                                }
+                            } label: {
+                                Image(systemName: isPinned ? "pin.fill" : "pin")
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .foregroundStyle(isPinned ? LiquidTokens.Colors.accentAlert : LiquidTokens.Colors.textSecondary)
+                                    .frame(width: 32, height: 32)
+                                    .background(
+                                        Circle().fill(
+                                            isPinned
+                                                ? LiquidTokens.Colors.accentAlert.opacity(0.18)
+                                                : LiquidTokens.Colors.cardElevated
+                                        )
+                                    )
+                                    .overlay(
+                                        Circle().strokeBorder(
+                                            isPinned ? LiquidTokens.Colors.accentAlert.opacity(0.6) : LiquidTokens.Colors.cardBorder,
+                                            lineWidth: 1
+                                        )
+                                    )
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(isPinned ? "Retirer des favoris" : "Épingler la carte")
+
+                            Button {
+                                dissolveCard()
+                            } label: {
+                                Image(systemName: "xmark")
+                                    .font(.system(size: 13, weight: .bold))
+                                    .foregroundStyle(LiquidTokens.Colors.textSecondary)
+                                    .frame(width: 32, height: 32)
+                                    .background(Circle().fill(LiquidTokens.Colors.cardElevated))
+                                    .overlay(Circle().strokeBorder(LiquidTokens.Colors.cardBorder, lineWidth: 1))
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Fermer la carte")
                         }
-                        .buttonStyle(.plain)
                     }
                     .padding(.horizontal, LiquidTokens.Layout.cardPadding)
                     .padding(.top, LiquidTokens.Layout.cardPadding)
@@ -190,7 +102,7 @@ public struct EphemeralCardOverlay: View {
                                 renderPrimitive(node, in: card)
                             }
 
-                            // Direct Voice Mutation Bar (`SFSpeechRecognizer` + Contextual French Chips)
+                            // Direct Voice Mutation Bar (`QelyaSpeechDictationController` + Contextual French Chips)
                             voiceMutationStrip(for: card)
 
                             HStack(spacing: 5) {
@@ -211,7 +123,7 @@ public struct EphemeralCardOverlay: View {
                 )
                 .padding(.horizontal, 14)
                 .padding(.top, 12)
-                .padding(.bottom, 86)
+                .padding(.bottom, 118)
                 .offset(x: dragOffsetX)
                 .opacity(max(0.25, 1.0 - Double(abs(min(0, dragOffsetX))) / 260.0))
                 .rotationEffect(.degrees(Double(min(0, dragOffsetX)) / 42.0))
@@ -250,7 +162,7 @@ public struct EphemeralCardOverlay: View {
             HStack(spacing: 8) {
                 Button {
                     LiquidTokens.Haptics.medium()
-                    voiceController.toggleListening { transcript in
+                    voiceController.toggleListening(fallbackHint: chips.first) { transcript in
                         Task { await store.triggerVoiceMutation(transcript: transcript) }
                     }
                 } label: {
@@ -434,7 +346,9 @@ public struct EphemeralCardOverlay: View {
             CalculatorCardView(data: data)
 
         case .quizCard(_, let data):
-            QuizCardView(data: data)
+            QuizCardView(data: data, currentStreak: store.quizStreak) { score, total in
+                store.recordQuizResult(score: score, total: total)
+            }
 
         case .knowledgeCard(_, let data):
             KnowledgeCardView(data: data)

@@ -14,7 +14,10 @@ pub mod reflex;
 pub mod state;
 pub mod uniffi_api;
 
-pub use calculator::{format_fr_number, try_evaluate_calculator};
+pub use calculator::{
+    evaluate_expression, format_fr_number, try_evaluate_calculator,
+    try_evaluate_calculator_with_rates,
+};
 pub use error::CoreError;
 #[cfg(feature = "sqlite")]
 pub use memory_store::{EncryptedMemoryRow, EncryptedMemoryStore};
@@ -637,5 +640,61 @@ mod tests {
         ] {
             assert!(udl.contains(symbol), "liquid_core.udl missing '{symbol}'");
         }
+    }
+
+    #[test]
+    fn v05_safe_expression_evaluator_tip_calculator_and_live_fx_rates() {
+        // Safe arithmetic, powers, functions, percentages
+        assert!((evaluate_expression("2^10").unwrap() - 1024.0).abs() < 1e-9);
+        assert!((evaluate_expression("2^3^2").unwrap() - 512.0).abs() < 1e-9);
+        assert!((evaluate_expression("sqrt(144) + abs(-8) * 2").unwrap() - 28.0).abs() < 1e-9);
+        assert!((evaluate_expression("round(3.6) + floor(2.9) + ceil(1.1)").unwrap() - 8.0).abs() < 1e-9);
+        assert!((evaluate_expression("250 * 20%").unwrap() - 50.0).abs() < 1e-9);
+
+        // Safety rejections: div-by-zero, negative sqrt, excessive nesting, unknown identifier
+        assert!(evaluate_expression("10 / 0").is_err());
+        assert!(evaluate_expression("sqrt(-9)").is_err());
+        assert!(evaluate_expression("evil(12)").is_err());
+        let deep_parens = format!("{}1{}", "(".repeat(100), ")".repeat(100));
+        assert!(evaluate_expression(&deep_parens).is_err());
+
+        // Tip / Pourboire calculator (solo & split across guests)
+        let (tip_card, rule) = try_evaluate_calculator("pourboire 15% sur 80€ à 4 personnes", 9501)
+            .expect("tip card");
+        assert_eq!(rule, "calculator_tip");
+        CardValidator::validate(&tip_card).unwrap();
+        let calc = tip_card
+            .nodes
+            .iter()
+            .find_map(|n| match n {
+                PrimitiveNode::CalculatorCard(c) => Some(c),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(calc.mode, "tip");
+        assert_eq!(calc.result_display, "23,00 €"); // (80 * 1.15) / 4 = 23.00
+        assert_eq!(calc.sliders.len(), 3);
+
+        // Live FX rate injection overrides reference rate cleanly
+        let live_rates = vec![
+            ("EUR".to_string(), 1.0),
+            ("USD".to_string(), 1.12),
+            ("XOF".to_string(), 655.957),
+        ];
+        let (fx_card, fx_rule) =
+            try_evaluate_calculator_with_rates("100 eur en usd", 9502, Some(&live_rates))
+                .expect("fx card");
+        assert_eq!(fx_rule, "calculator_currency");
+        CardValidator::validate(&fx_card).unwrap();
+        let fx_calc = fx_card
+            .nodes
+            .iter()
+            .find_map(|n| match n {
+                PrimitiveNode::CalculatorCard(c) => Some(c),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(fx_calc.result_display, "112,00 $");
+        assert!(fx_card.subtitle.unwrap_or_default().contains("BCE"));
     }
 }

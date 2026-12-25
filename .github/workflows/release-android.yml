@@ -1,0 +1,154 @@
+# =============================================================================
+# Qelya v0.5.0 — Android Release Pipeline
+# Triggered on v* tag push or manual dispatch: runs unit tests, builds & signs
+# the Android APK, verifies signature + badging, computes SHA-256, and attaches
+# Qelya-<tag>-android.apk (+ .sha256) to the GitHub Release.
+# =============================================================================
+
+name: Release Android APK
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Release tag to publish (e.g. v0.5.0). Defaults to current ref."
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: qelya-release-android-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-and-release-apk:
+    name: Build, Sign & Publish Android APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve release tag
+        id: meta
+        run: |
+          TAG="${{ inputs.release_tag }}"
+          if [ -z "${TAG}" ]; then
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          echo "tag=${TAG}" >> "${GITHUB_OUTPUT}"
+          echo "apk_name=Qelya-${TAG}-android.apk" >> "${GITHUB_OUTPUT}"
+
+      - name: Setup JDK 21 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Setup Android SDK (API 35)
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android 35 Platform & Build-Tools
+        run: |
+          yes | sdkmanager --licenses >/dev/null 2>&1 || true
+          sdkmanager "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Setup Gradle 8.8 with caching
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.8"
+
+      - name: Run Android unit test suite
+        working-directory: mobile/android/LiquidCardsOS
+        run: gradle testDebugUnitTest --no-daemon --stacktrace
+
+      - name: Build & sign Android APK
+        id: build
+        working-directory: mobile/android/LiquidCardsOS
+        env:
+          QELYA_KEYSTORE_BASE64: ${{ secrets.QELYA_KEYSTORE_BASE64 }}
+          QELYA_KEYSTORE_PASSWORD: ${{ secrets.QELYA_KEYSTORE_PASSWORD }}
+          QELYA_KEY_ALIAS: ${{ secrets.QELYA_KEY_ALIAS }}
+          QELYA_KEY_PASSWORD: ${{ secrets.QELYA_KEY_PASSWORD }}
+        run: |
+          mkdir -p ../../../releases
+          OUT_APK="../../../releases/${{ steps.meta.outputs.apk_name }}"
+          BUILD_TOOLS="${ANDROID_HOME}/build-tools/35.0.0"
+
+          if [ -n "${QELYA_KEYSTORE_BASE64}" ] && [ -n "${QELYA_KEYSTORE_PASSWORD}" ] && [ -n "${QELYA_KEY_ALIAS}" ]; then
+            echo "Release keystore detected — building R8-minified & release-signed APK..."
+            echo "${QELYA_KEYSTORE_BASE64}" | base64 --decode > /tmp/qelya-release.jks
+            gradle assembleRelease --no-daemon --stacktrace
+            UNSIGNED_APK="app/build/outputs/apk/release/app-release-unsigned.apk"
+            ALIGNED_APK="/tmp/app-release-aligned.apk"
+            "${BUILD_TOOLS}/zipalign" -v -p 4 "${UNSIGNED_APK}" "${ALIGNED_APK}"
+            "${BUILD_TOOLS}/apksigner" sign \
+              --ks /tmp/qelya-release.jks \
+              --ks-pass "pass:${QELYA_KEYSTORE_PASSWORD}" \
+              --ks-key-alias "${QELYA_KEY_ALIAS}" \
+              --key-pass "pass:${QELYA_KEY_PASSWORD:-$QELYA_KEYSTORE_PASSWORD}" \
+              --out "${OUT_APK}" \
+              "${ALIGNED_APK}"
+            rm -f /tmp/qelya-release.jks "${ALIGNED_APK}"
+            echo "signing_mode=release-keystore" >> "${GITHUB_OUTPUT}"
+          else
+            echo "No release keystore secret configured — building v2-signed universal installable APK..."
+            gradle assembleDebug --no-daemon --stacktrace
+            cp app/build/outputs/apk/debug/app-debug.apk "${OUT_APK}"
+            echo "signing_mode=android-debug-v2" >> "${GITHUB_OUTPUT}"
+          fi
+
+      - name: Verify APK signature, badging & SHA-256 checksum
+        id: verify
+        working-directory: releases
+        run: |
+          APK_NAME="${{ steps.meta.outputs.apk_name }}"
+          BUILD_TOOLS="${ANDROID_HOME}/build-tools/35.0.0"
+
+          "${BUILD_TOOLS}/apksigner" verify --verbose "${APK_NAME}"
+          "${BUILD_TOOLS}/aapt2" dump badging "${APK_NAME}" | head -n 5
+
+          sha256sum "${APK_NAME}" > "${APK_NAME}.sha256"
+          SHA256="$(cut -d' ' -f1 "${APK_NAME}.sha256")"
+          BYTES="$(stat -c%s "${APK_NAME}")"
+          echo "sha256=${SHA256}" >> "${GITHUB_OUTPUT}"
+          echo "bytes=${BYTES}" >> "${GITHUB_OUTPUT}"
+          echo "APK: ${APK_NAME} (${BYTES} bytes) | SHA-256: ${SHA256}"
+
+      - name: Upload signed APK & checksum workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: Qelya-${{ steps.meta.outputs.tag }}-android
+          path: |
+            releases/${{ steps.meta.outputs.apk_name }}
+            releases/${{ steps.meta.outputs.apk_name }}.sha256
+          retention-days: 30
+
+      - name: Attach APK & SHA-256 checksum to GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: Qelya ${{ steps.meta.outputs.tag }}
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          body: |
+            ## Qelya ${{ steps.meta.outputs.tag }} — Android Release
+
+            - **Artifact**: `${{ steps.meta.outputs.apk_name }}`
+            - **Size**: `${{ steps.verify.outputs.bytes }} bytes`
+            - **SHA-256**: `${{ steps.verify.outputs.sha256 }}`
+            - **Signing Mode**: `${{ steps.build.outputs.signing_mode }}`
+            - **Requirements**: Android 10+ (API 29+), `app.qelya.android`
+
+            ### Verify Checksum
+            ```bash
+            sha256sum -c ${{ steps.meta.outputs.apk_name }}.sha256
+            ```
+          files: |
+            releases/${{ steps.meta.outputs.apk_name }}
+            releases/${{ steps.meta.outputs.apk_name }}.sha256

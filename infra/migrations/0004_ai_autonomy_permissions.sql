@@ -1,5 +1,5 @@
 -- =============================================================================
--- Liquid Cards OS — PostgreSQL 16 Production Migration 0004
+-- Qelya v0.5.0 — PostgreSQL 16 Production Migration 0004
 -- 4-Level AI Autonomy Policies, Point-of-Consequence Permission Requests &
 -- Reversible AI Action Audit Log (Meta Muse Governance Pattern)
 -- =============================================================================

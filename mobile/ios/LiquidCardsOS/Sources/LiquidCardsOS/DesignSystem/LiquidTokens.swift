@@ -39,11 +39,28 @@ public enum LiquidTokens {
         /// Functional Accent: Amber (`#F59E0B`) — alerts, warnings & delays
         public static let accentAlert = Color(hex: 0xF59E0B)
 
+        /// Functional Accent: Cyan (`#06B6D4`) — ambient Temps / schedule glow
+        public static let accentCyan = Color(hex: 0x06B6D4)
+
         /// Subtle inset track for meters, pills, and input capsules
         public static let surfaceInset = Color(hex: 0x1B253B).opacity(0.72)
 
         /// Translucent OLED scrim behind overlays
         public static let overlayScrim = Color(hex: 0x0A0F1D).opacity(0.80)
+
+        /// Dynamic ambient OLED aurora tint synced to the active pillar (Zero Purple).
+        public static func auroraTint(for pillar: MasterCardKind) -> Color {
+            switch pillar {
+            case .vaultPay:
+                return accentFinance
+            case .livingTimeline:
+                return accentCyan
+            case .executionDeck:
+                return accentAction
+            case .spatialRadar:
+                return accentAlert
+            }
+        }
 
         /// Resolves a semantic tone to its exact functional accent color.
         public static func accent(for tone: SemanticTone) -> Color {
@@ -58,6 +75,14 @@ public enum LiquidTokens {
                 return accentAlert
             }
         }
+    }
+
+    // MARK: - Brand Metadata
+
+    public enum Brand {
+        public static let name: String = "Qelya"
+        public static let version: String = "0.5.0"
+        public static let taglineFR: String = "Votre quotidien, sans friction"
     }
 
     // MARK: - Typography (SF Pro + Monospaced Digits)

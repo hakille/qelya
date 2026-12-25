@@ -10,14 +10,24 @@
 pub mod dto;
 pub mod error;
 pub mod http;
+pub mod middleware;
 pub mod quic;
 pub mod state;
+pub mod storage;
 pub mod ws;
 
 pub use dto::*;
 pub use error::GatewayError;
 pub use http::build_http_router;
+pub use middleware::{
+    extract_client_rate_key, security_and_rate_limit_middleware, RateLimitDecision,
+    SlidingWindowLimiter,
+};
 pub use quic::{quic_exchange_frames, spawn_quic_server, QuicServerHandle, LCBP_QUIC_ALPN};
 pub use state::{
     resolve_default_static_dir, AppState, GatewayConfig, SharedCardRecord, StoredChallenge,
+};
+pub use storage::{
+    build_store_from_config, InMemoryQelyaStore, PersistedCardRecord, QelyaStore,
+    SignedTransferRecord, StorageConfig, DEFAULT_CARD_RING_CAPACITY,
 };

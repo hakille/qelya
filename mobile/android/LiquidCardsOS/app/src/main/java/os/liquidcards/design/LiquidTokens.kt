@@ -67,6 +67,12 @@ object LiquidTokens {
         /** Functional Accent: Amber (`#F59E0B`) — subscription warnings & transit alerts */
         val AccentAlert = Color(0xFFF59E0B)
 
+        /** Pillar signature accents for ambient OLED aurora & active deck pills */
+        val PillarArgent = Color(0xFF10B981)   // Emerald
+        val PillarTemps = Color(0xFF38BDF8)    // Cyan
+        val PillarProjets = Color(0xFFA78BFA)  // Violet
+        val PillarAutour = Color(0xFFF59E0B)   // Amber
+
         /** Inset container fill derived from CanvasBackground */
         val SurfaceInset = Color(0xCC0A0F1D)
 

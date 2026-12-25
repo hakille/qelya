@@ -1,5 +1,5 @@
 -- =============================================================================
--- Liquid Cards OS — PostgreSQL 16 Production Migration 0002
+-- Qelya v0.5.0 — PostgreSQL 16 Production Migration 0002
 -- Authentication: Argon2id Credentials, WebAuthn Passkeys, Ed25519 Hardware Keys,
 -- Rotating Refresh Token Families (RFC 9700 Reuse Detection), OAuth2/OIDC & Audit
 -- =============================================================================

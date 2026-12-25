@@ -1,8 +1,8 @@
 [package]
 name = "liquid-gateway"
-version = "0.1.0"
+version = "0.5.0"
 edition = "2021"
-description = "Dual-stack Edge Gateway (QUIC/LCBP + Axum HTTP/REST + Binary WebSocket) for Liquid Cards OS"
+description = "Dual-stack Edge Gateway (QUIC/LCBP + Axum HTTP/REST + Binary WebSocket) for Qelya v0.5.0"
 license = "MIT"
 
 [lib]
@@ -34,6 +34,7 @@ rcgen = "0.13"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 hex = "0.4"
+sha2 = "0.10"
 uuid = { version = "1", features = ["v4", "serde"] }
 chrono = { version = "0.4", features = ["serde"] }
 tracing = "0.1"

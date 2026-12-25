@@ -372,10 +372,16 @@ public struct AutonomyCenterSheetView: View {
 
     @Bindable var store: LiquidCoreStore
     @Environment(\.dismiss) private var dismiss
-    @State private var selectedTab: Tab = .policy
+    @State private var selectedTab: Tab
+    @State private var showNewRoutineForm: Bool = false
+    @State private var routineTitle: String = ""
+    @State private var routineSchedule: String = "Quotidien • 08:30"
+    @State private var routineDescription: String = ""
+    @State private var routineDomain: AutonomyDomain = .proactive
 
-    public init(store: LiquidCoreStore) {
+    public init(store: LiquidCoreStore, initialTabRaw: String = "Politique") {
         self.store = store
+        _selectedTab = State(initialValue: Tab(rawValue: initialTabRaw) ?? .policy)
     }
 
     public var body: some View {
@@ -543,9 +549,107 @@ public struct AutonomyCenterSheetView: View {
     @ViewBuilder
     private var routinesTabContent: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("ROUTINES PROACTIVES")
-                .font(LiquidTokens.Typography.eyebrow)
-                .foregroundStyle(LiquidTokens.Colors.textSecondary)
+            HStack {
+                Text("ROUTINES PROACTIVES")
+                    .font(LiquidTokens.Typography.eyebrow)
+                    .foregroundStyle(LiquidTokens.Colors.textSecondary)
+                Spacer()
+                Button {
+                    LiquidTokens.Haptics.light()
+                    withAnimation(LiquidTokens.Motion.microTap) {
+                        showNewRoutineForm.toggle()
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: showNewRoutineForm ? "minus" : "plus")
+                        Text(showNewRoutineForm ? "Fermer" : "Nouvelle")
+                    }
+                    .font(LiquidTokens.Typography.caption.weight(.semibold))
+                    .foregroundStyle(LiquidTokens.Colors.accentAction)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(Capsule().fill(LiquidTokens.Colors.accentAction.opacity(0.14)))
+                    .overlay(Capsule().strokeBorder(LiquidTokens.Colors.accentAction.opacity(0.45), lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+            }
+
+            if showNewRoutineForm {
+                VStack(alignment: .leading, spacing: 10) {
+                    TextField(
+                        "",
+                        text: $routineTitle,
+                        prompt: Text("Nom de la routine (ex. Point budget du soir)").foregroundStyle(LiquidTokens.Colors.textSecondary)
+                    )
+                    .font(LiquidTokens.Typography.body)
+                    .foregroundStyle(LiquidTokens.Colors.textPrimary)
+                    .padding(11)
+                    .background(RoundedRectangle(cornerRadius: 12).fill(LiquidTokens.Colors.canvasBackground))
+
+                    TextField(
+                        "",
+                        text: $routineSchedule,
+                        prompt: Text("Fréquence (ex. Quotidien • 20:00)").foregroundStyle(LiquidTokens.Colors.textSecondary)
+                    )
+                    .font(LiquidTokens.Typography.body)
+                    .foregroundStyle(LiquidTokens.Colors.textPrimary)
+                    .padding(11)
+                    .background(RoundedRectangle(cornerRadius: 12).fill(LiquidTokens.Colors.canvasBackground))
+
+                    TextField(
+                        "",
+                        text: $routineDescription,
+                        prompt: Text("Action souhaitée…").foregroundStyle(LiquidTokens.Colors.textSecondary)
+                    )
+                    .font(LiquidTokens.Typography.body)
+                    .foregroundStyle(LiquidTokens.Colors.textPrimary)
+                    .padding(11)
+                    .background(RoundedRectangle(cornerRadius: 12).fill(LiquidTokens.Colors.canvasBackground))
+
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            ForEach(AutonomyDomain.allCases) { domain in
+                                let active = routineDomain == domain
+                                Button {
+                                    routineDomain = domain
+                                } label: {
+                                    Text(domain.labelFR)
+                                        .font(LiquidTokens.Typography.caption)
+                                        .foregroundStyle(active ? LiquidTokens.Colors.canvasBackground : LiquidTokens.Colors.textSecondary)
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 5)
+                                        .background(Capsule().fill(active ? LiquidTokens.Colors.accentFinance : LiquidTokens.Colors.canvasBackground))
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+
+                    Button {
+                        store.addCustomRoutine(
+                            title: routineTitle,
+                            scheduleHint: routineSchedule,
+                            description: routineDescription,
+                            domain: routineDomain
+                        )
+                        routineTitle = ""
+                        routineDescription = ""
+                        withAnimation(LiquidTokens.Motion.microTap) {
+                            showNewRoutineForm = false
+                        }
+                    } label: {
+                        Text("Enregistrer la routine")
+                            .font(LiquidTokens.Typography.headline)
+                            .foregroundStyle(LiquidTokens.Colors.canvasBackground)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 11)
+                            .background(RoundedRectangle(cornerRadius: 12).fill(LiquidTokens.Colors.accentFinance))
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(14)
+                .liquidCardSurface(cornerRadius: 16, borderColor: LiquidTokens.Colors.accentFinance.opacity(0.45))
+            }
 
             ForEach(store.proactiveRoutines) { routine in
                 HStack(alignment: .top, spacing: 12) {
@@ -697,9 +801,11 @@ public struct AuthPasskeySheetView: View {
 
     @State private var passkeyCoordinator = PasskeyAuthorizationCoordinator()
     @State private var passkeyStatusMessage: String? = nil
+    @State private var gatewayURLDraft: String
 
     public init(store: LiquidCoreStore) {
         self.store = store
+        _gatewayURLDraft = State(initialValue: store.gatewayURLString)
     }
 
     public var body: some View {
@@ -890,6 +996,66 @@ public struct AuthPasskeySheetView: View {
                                 .padding(12)
                                 .liquidCardSurface(cornerRadius: 16)
                             }
+                        }
+
+                        // Synchronization Server & Onboarding Replay
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text("SYNCHRONISATION & PRÉFÉRENCES")
+                                .font(LiquidTokens.Typography.eyebrow)
+                                .foregroundStyle(LiquidTokens.Colors.textSecondary)
+
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text("Adresse du serveur Qelya")
+                                    .font(LiquidTokens.Typography.caption)
+                                    .foregroundStyle(LiquidTokens.Colors.textSecondary)
+
+                                HStack(spacing: 8) {
+                                    TextField(
+                                        "",
+                                        text: $gatewayURLDraft,
+                                        prompt: Text("wss://sync.qelya.app").foregroundStyle(LiquidTokens.Colors.textSecondary)
+                                    )
+                                    .font(LiquidTokens.Typography.monoLabel)
+                                    .foregroundStyle(LiquidTokens.Colors.textPrimary)
+                                    .textInputAutocapitalization(.never)
+                                    .autocorrectionDisabled()
+                                    .padding(10)
+                                    .background(RoundedRectangle(cornerRadius: 10).fill(LiquidTokens.Colors.canvasBackground))
+
+                                    Button {
+                                        store.updateGatewayURL(gatewayURLDraft)
+                                    } label: {
+                                        Text("Valider")
+                                            .font(LiquidTokens.Typography.caption.weight(.bold))
+                                            .foregroundStyle(LiquidTokens.Colors.canvasBackground)
+                                            .padding(.horizontal, 12)
+                                            .padding(.vertical, 10)
+                                            .background(RoundedRectangle(cornerRadius: 10).fill(LiquidTokens.Colors.accentAction))
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                            .padding(12)
+                            .liquidCardSurface(cornerRadius: 16)
+
+                            Button {
+                                dismiss()
+                                store.showOnboardingSheet = true
+                            } label: {
+                                HStack(spacing: 10) {
+                                    QelyaMarkView(size: 18)
+                                    Text("Revoir la présentation Qelya")
+                                        .font(LiquidTokens.Typography.body.weight(.semibold))
+                                        .foregroundStyle(LiquidTokens.Colors.textPrimary)
+                                    Spacer()
+                                    Text("v\(LiquidTokens.Brand.version)")
+                                        .font(LiquidTokens.Typography.monoLabel)
+                                        .foregroundStyle(LiquidTokens.Colors.accentFinance)
+                                }
+                                .padding(13)
+                                .liquidCardSurface(cornerRadius: 16)
+                            }
+                            .buttonStyle(.plain)
                         }
                     }
                     .padding(18)
@@ -1199,3 +1365,463 @@ private final class CameraPreviewContainerView: UIView {
         sessionBox.start()
     }
 }
+
+// MARK: - 6. 3-Slide OLED Onboarding Sheet (`QelyaOnboardingSheetView`)
+
+public struct QelyaOnboardingSheetView: View {
+    private struct SlideHighlight: Identifiable {
+        var id: String { text }
+        let icon: String
+        let text: String
+    }
+
+    private struct Slide: Identifiable {
+        let id: Int
+        let eyebrow: String
+        let title: String
+        let body: String
+        let icon: String
+        let accent: Color
+        let highlights: [SlideHighlight]
+    }
+
+    @Bindable var store: LiquidCoreStore
+    @Environment(\.dismiss) private var dismiss
+    @State private var activeSlide: Int = 0
+
+    public init(store: LiquidCoreStore) {
+        self.store = store
+    }
+
+    private let slides: [Slide] = [
+        Slide(
+            id: 0,
+            eyebrow: "BIENVENUE SUR QELYA",
+            title: "Quatre piliers, un seul espace",
+            body: "Fini la dispersion entre vingt applications. Glissez d'un geste entre votre Argent, votre Temps, vos Projets et ce qui se trouve Autour de vous.",
+            icon: "rectangle.stack.fill",
+            accent: LiquidTokens.Colors.accentFinance,
+            highlights: [
+                SlideHighlight(icon: "creditcard.fill", text: "Reste à vivre, carte Titane et bouclier abonnements"),
+                SlideHighlight(icon: "clock.fill", text: "Agenda vivant avec météo et alertes trajet"),
+                SlideHighlight(icon: "target", text: "Focus 15 min et micro-actions concrètes")
+            ]
+        ),
+        Slide(
+            id: 1,
+            eyebrow: "CARTES INSTANTANÉES",
+            title: "Demandez, visez ou parlez",
+            body: "Saisissez deux mots, dictez en français ou visez avec L'Œil : Qelya génère une carte interactive prête à l'action avec données en direct.",
+            icon: "sparkles",
+            accent: LiquidTokens.Colors.accentAction,
+            highlights: [
+                SlideHighlight(icon: "cloud.sun.fill", text: "Météo mondiale, change devises et savoir en direct"),
+                SlideHighlight(icon: "viewfinder", text: "L'Œil compare un prix ou partage une addition"),
+                SlideHighlight(icon: "pin.fill", text: "Épinglez vos cartes favorites pour les retrouver vite")
+            ]
+        ),
+        Slide(
+            id: 2,
+            eyebrow: "CONFIDENTIALITÉ & SÉCURITÉ",
+            title: "Contrôle total, zéro surprise",
+            body: "Vous réglez l'autonomie de votre assistant domaine par domaine. Aucun paiement ne part jamais sans pression continue 0,8 s + Face ID.",
+            icon: "lock.shield.fill",
+            accent: LiquidTokens.Colors.accentAlert,
+            highlights: [
+                SlideHighlight(icon: "faceid", text: "Validation biométrique obligatoire sur chaque paiement"),
+                SlideHighlight(icon: "slider.horizontal.3", text: "Autonomie transparente avec bouton Annuler"),
+                SlideHighlight(icon: "globe.europe.africa.fill", text: "Données hébergées dans la région de votre choix")
+            ]
+        )
+    ]
+
+    public var body: some View {
+        let currentAccent = slides[min(activeSlide, slides.count - 1)].accent
+
+        ZStack {
+            LiquidTokens.Colors.canvasBackground.ignoresSafeArea()
+
+            RadialGradient(
+                colors: [currentAccent.opacity(0.22), Color.clear],
+                center: UnitPoint(x: 0.5, y: 0.14),
+                startRadius: 20,
+                endRadius: 360
+            )
+            .ignoresSafeArea()
+            .animation(.easeInOut(duration: 0.35), value: activeSlide)
+
+            VStack(spacing: 18) {
+                // Brand Header + Skip
+                HStack {
+                    HStack(spacing: 8) {
+                        QelyaMarkView(size: 26)
+                        Text("Qelya")
+                            .font(LiquidTokens.Typography.cardTitle)
+                            .foregroundStyle(LiquidTokens.Colors.textPrimary)
+                        Text("v\(LiquidTokens.Brand.version)")
+                            .font(LiquidTokens.Typography.monoLabel)
+                            .foregroundStyle(LiquidTokens.Colors.accentFinance)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 3)
+                            .background(Capsule().fill(LiquidTokens.Colors.accentFinance.opacity(0.14)))
+                    }
+
+                    Spacer()
+
+                    Button {
+                        store.completeOnboarding()
+                        dismiss()
+                    } label: {
+                        Text("Passer")
+                            .font(LiquidTokens.Typography.caption.weight(.semibold))
+                            .foregroundStyle(LiquidTokens.Colors.textSecondary)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .background(Capsule().fill(LiquidTokens.Colors.cardSurface))
+                            .overlay(Capsule().strokeBorder(LiquidTokens.Colors.cardBorder, lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.horizontal, 20)
+                .padding(.top, 18)
+
+                // 3-Slide Swipeable Pager
+                TabView(selection: $activeSlide) {
+                    ForEach(slides) { slide in
+                        VStack(alignment: .leading, spacing: 18) {
+                            ZStack {
+                                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                                    .fill(slide.accent.opacity(0.16))
+                                    .frame(width: 64, height: 64)
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 20, style: .continuous)
+                                            .strokeBorder(slide.accent.opacity(0.45), lineWidth: 1)
+                                    )
+                                Image(systemName: slide.icon)
+                                    .font(.system(size: 28, weight: .semibold))
+                                    .foregroundStyle(slide.accent)
+                            }
+
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text(slide.eyebrow)
+                                    .font(LiquidTokens.Typography.eyebrow)
+                                    .foregroundStyle(slide.accent)
+                                Text(slide.title)
+                                    .font(.system(size: 26, weight: .bold))
+                                    .foregroundStyle(LiquidTokens.Colors.textPrimary)
+                                Text(slide.body)
+                                    .font(LiquidTokens.Typography.body)
+                                    .foregroundStyle(LiquidTokens.Colors.textSecondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+
+                            VStack(spacing: 10) {
+                                ForEach(slide.highlights) { item in
+                                    HStack(spacing: 12) {
+                                        Image(systemName: item.icon)
+                                            .font(.system(size: 14, weight: .semibold))
+                                            .foregroundStyle(slide.accent)
+                                            .frame(width: 32, height: 32)
+                                            .background(Circle().fill(slide.accent.opacity(0.14)))
+                                        Text(item.text)
+                                            .font(LiquidTokens.Typography.body)
+                                            .foregroundStyle(LiquidTokens.Colors.textPrimary)
+                                        Spacer()
+                                    }
+                                    .padding(12)
+                                    .liquidCardSurface(cornerRadius: 14)
+                                }
+                            }
+
+                            Spacer(minLength: 0)
+                        }
+                        .padding(.horizontal, 22)
+                        .padding(.top, 8)
+                        .tag(slide.id)
+                    }
+                }
+                .tabViewStyle(.page(indexDisplayMode: .never))
+
+                // Custom Indicator Dots + Primary CTA
+                VStack(spacing: 14) {
+                    HStack(spacing: 8) {
+                        ForEach(slides) { slide in
+                            Capsule()
+                                .fill(activeSlide == slide.id ? currentAccent : LiquidTokens.Colors.cardBorder)
+                                .frame(width: activeSlide == slide.id ? 26 : 8, height: 6)
+                                .animation(LiquidTokens.Motion.microTap, value: activeSlide)
+                        }
+                    }
+
+                    Button {
+                        if activeSlide < slides.count - 1 {
+                            LiquidTokens.Haptics.light()
+                            withAnimation(LiquidTokens.Motion.masterSnap) {
+                                activeSlide += 1
+                            }
+                        } else {
+                            store.completeOnboarding()
+                            dismiss()
+                        }
+                    } label: {
+                        HStack(spacing: 8) {
+                            Text(activeSlide < slides.count - 1 ? "Continuer" : "Découvrir mon espace")
+                            Image(systemName: activeSlide < slides.count - 1 ? "arrow.right" : "checkmark")
+                        }
+                        .font(LiquidTokens.Typography.headline)
+                        .foregroundStyle(LiquidTokens.Colors.canvasBackground)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 15)
+                        .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(currentAccent))
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.horizontal, 20)
+                }
+                .padding(.bottom, 22)
+            }
+        }
+        .preferredColorScheme(.dark)
+    }
+}
+
+// MARK: - 7. Card History & Favorites Sheet (`CardHistorySheetView`)
+
+public struct CardHistorySheetView: View {
+    public enum Filter: String, CaseIterable, Identifiable {
+        case recent = "Récentes"
+        case pinned = "Épinglées"
+        public var id: String { rawValue }
+    }
+
+    @Bindable var store: LiquidCoreStore
+    @Environment(\.dismiss) private var dismiss
+    @State private var filter: Filter = .recent
+    @State private var searchText: String = ""
+
+    public init(store: LiquidCoreStore) {
+        self.store = store
+    }
+
+    private var filteredRecords: [SavedCardRecord] {
+        let base = filter == .pinned
+            ? store.cardHistory.filter(\.isPinned)
+            : store.cardHistory
+        let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !q.isEmpty else { return base }
+        return base.filter {
+            $0.card.title.lowercased().contains(q)
+                || $0.card.subtitle.lowercased().contains(q)
+                || $0.query.lowercased().contains(q)
+        }
+    }
+
+    public var body: some View {
+        NavigationStack {
+            ZStack {
+                LiquidTokens.Colors.canvasBackground.ignoresSafeArea()
+
+                VStack(spacing: 14) {
+                    // Segmented Filter Pill (`Récentes` / `Épinglées`)
+                    HStack(spacing: 6) {
+                        ForEach(Filter.allCases) { tab in
+                            let active = filter == tab
+                            let count = tab == .pinned ? store.pinnedCardsCount : store.cardHistory.count
+                            Button {
+                                LiquidTokens.Haptics.light()
+                                withAnimation(LiquidTokens.Motion.microTap) {
+                                    filter = tab
+                                }
+                            } label: {
+                                Text("\(tab.rawValue) (\(count))")
+                                    .font(LiquidTokens.Typography.caption.weight(.bold))
+                                    .foregroundStyle(active ? LiquidTokens.Colors.canvasBackground : LiquidTokens.Colors.textSecondary)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 9)
+                                    .background(Capsule().fill(active ? LiquidTokens.Colors.accentAction : Color.clear))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(4)
+                    .background(Capsule().fill(LiquidTokens.Colors.cardSurface))
+                    .overlay(Capsule().strokeBorder(LiquidTokens.Colors.cardBorder, lineWidth: 1))
+                    .padding(.horizontal, 18)
+
+                    // Search Bar
+                    HStack(spacing: 8) {
+                        Image(systemName: "magnifyingglass")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(LiquidTokens.Colors.textSecondary)
+                        TextField(
+                            "",
+                            text: $searchText,
+                            prompt: Text("Rechercher une carte enregistrée…").foregroundStyle(LiquidTokens.Colors.textSecondary)
+                        )
+                        .font(LiquidTokens.Typography.body)
+                        .foregroundStyle(LiquidTokens.Colors.textPrimary)
+                        .autocorrectionDisabled()
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 10)
+                    .liquidCardSurface(cornerRadius: 14)
+                    .padding(.horizontal, 18)
+
+                    if filteredRecords.isEmpty {
+                        emptyHistoryView
+                    } else {
+                        ScrollView(.vertical, showsIndicators: false) {
+                            VStack(spacing: 10) {
+                                ForEach(filteredRecords) { record in
+                                    historyRow(record)
+                                }
+                            }
+                            .padding(.horizontal, 18)
+                            .padding(.bottom, 20)
+                        }
+                    }
+                }
+                .padding(.top, 12)
+            }
+            .navigationTitle("Historique & Favoris")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    if store.cardHistory.contains(where: { !$0.isPinned }) {
+                        Button("Effacer") {
+                            withAnimation(LiquidTokens.Motion.microTap) {
+                                store.clearUnpinnedHistory()
+                            }
+                        }
+                        .foregroundStyle(LiquidTokens.Colors.accentAlert)
+                    }
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Fermer") { dismiss() }
+                        .foregroundStyle(LiquidTokens.Colors.accentAction)
+                }
+            }
+        }
+        .preferredColorScheme(.dark)
+    }
+
+    @ViewBuilder
+    private func historyRow(_ record: SavedCardRecord) -> some View {
+        let accent = LiquidTokens.Colors.accent(for: record.card.tone)
+        HStack(spacing: 12) {
+            Button {
+                store.reopenSavedCard(record)
+                dismiss()
+            } label: {
+                HStack(spacing: 12) {
+                    Circle()
+                        .fill(accent)
+                        .frame(width: 9, height: 9)
+
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(record.card.title)
+                            .font(LiquidTokens.Typography.headline)
+                            .foregroundStyle(LiquidTokens.Colors.textPrimary)
+                            .lineLimit(1)
+                        Text("\(record.card.subtitle) • \(record.timestampLabel)")
+                            .font(LiquidTokens.Typography.caption)
+                            .foregroundStyle(LiquidTokens.Colors.textSecondary)
+                            .lineLimit(1)
+                    }
+                    Spacer()
+                }
+            }
+            .buttonStyle(.plain)
+
+            Button {
+                withAnimation(LiquidTokens.Motion.microTap) {
+                    store.togglePinCard(record.card.cardId)
+                }
+            } label: {
+                Image(systemName: record.isPinned ? "pin.fill" : "pin")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(record.isPinned ? LiquidTokens.Colors.accentAlert : LiquidTokens.Colors.textSecondary)
+                    .frame(width: 32, height: 32)
+                    .background(Circle().fill(LiquidTokens.Colors.canvasBackground))
+                    .overlay(Circle().strokeBorder(LiquidTokens.Colors.cardBorder, lineWidth: 1))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(record.isPinned ? "Retirer des favoris" : "Épingler")
+
+            Button {
+                withAnimation(LiquidTokens.Motion.microTap) {
+                    store.removeSavedCard(record.id)
+                }
+            } label: {
+                Image(systemName: "trash")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(LiquidTokens.Colors.textSecondary)
+                    .frame(width: 30, height: 30)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Supprimer de l'historique")
+        }
+        .padding(13)
+        .liquidCardSurface(
+            cornerRadius: 16,
+            borderColor: record.isPinned ? LiquidTokens.Colors.accentAlert.opacity(0.45) : LiquidTokens.Colors.cardBorder
+        )
+    }
+
+    @ViewBuilder
+    private var emptyHistoryView: some View {
+        VStack(spacing: 14) {
+            Spacer()
+            ZStack {
+                Circle()
+                    .fill(LiquidTokens.Colors.cardSurface)
+                    .frame(width: 64, height: 64)
+                Image(systemName: filter == .pinned ? "pin.slash" : "clock.arrow.circlepath")
+                    .font(.system(size: 24, weight: .semibold))
+                    .foregroundStyle(LiquidTokens.Colors.accentAction)
+            }
+            Text(filter == .pinned ? "Aucune carte épinglée" : "Votre historique est encore vide")
+                .font(LiquidTokens.Typography.headline)
+                .foregroundStyle(LiquidTokens.Colors.textPrimary)
+            Text(
+                filter == .pinned
+                    ? "Touchez l'épingle en haut d'une carte instantanée pour la garder sous la main."
+                    : "Lancez une carte météo, un calcul ou une recherche pour la retrouver ici à tout moment."
+            )
+            .font(LiquidTokens.Typography.caption)
+            .foregroundStyle(LiquidTokens.Colors.textSecondary)
+            .multilineTextAlignment(.center)
+            .padding(.horizontal, 34)
+
+            HStack(spacing: 8) {
+                Button {
+                    dismiss()
+                    Task { await store.submitTelegraphicIntent("météo paris") }
+                } label: {
+                    Text("Météo Paris")
+                        .font(LiquidTokens.Typography.caption.weight(.semibold))
+                        .foregroundStyle(LiquidTokens.Colors.canvasBackground)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .background(Capsule().fill(LiquidTokens.Colors.accentAction))
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    dismiss()
+                    Task { await store.submitTelegraphicIntent("250 EUR en USD") }
+                } label: {
+                    Text("250 EUR → USD")
+                        .font(LiquidTokens.Typography.caption.weight(.semibold))
+                        .foregroundStyle(LiquidTokens.Colors.accentFinance)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .background(Capsule().fill(LiquidTokens.Colors.accentFinance.opacity(0.16)))
+                        .overlay(Capsule().strokeBorder(LiquidTokens.Colors.accentFinance.opacity(0.45), lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+            }
+            Spacer()
+        }
+    }
+}
+

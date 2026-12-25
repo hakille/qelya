@@ -1,5 +1,6 @@
 package os.liquidcards.core
 
+import android.content.Context
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -451,7 +452,9 @@ data class WeatherWidgetData(
     val uvIndex: Int,
     val advice: String,
     val hourly: List<HourlyWeather>,
-    val daily: List<DailyWeather>
+    val daily: List<DailyWeather>,
+    val sourceBadge: String = "Qelya · Hors ligne",
+    val isLiveSource: Boolean = false
 )
 
 /** `0x11` CalculatorCard */
@@ -472,7 +475,10 @@ data class CalculatorCardData(
     val unit: String?,
     val mode: String,
     val formulaSteps: List<String>,
-    val sliders: List<CalcSlider>
+    val sliders: List<CalcSlider>,
+    val sourceBadge: String = "Calculateur Qelya",
+    val isLiveSource: Boolean = false,
+    val fxRatesSummary: List<Pair<String, String>> = emptyList()
 )
 
 /** `0x12` QuizCard */
@@ -494,7 +500,9 @@ data class QuizCardData(
     val topic: String,
     val mode: String, // "quiz" | "guided_choice"
     val intro: String,
-    val questions: List<QuizQuestion>
+    val questions: List<QuizQuestion>,
+    val categoryId: String = "all",
+    val availableCategories: List<QuizCategory> = QuizCategory.entries
 )
 
 /** `0x13` KnowledgeCard */
@@ -521,7 +529,11 @@ data class KnowledgeCardData(
     val imageKey: String?,
     val keyFacts: List<KeyFact>,
     val sections: List<KnowledgeSection>,
-    val sources: List<KnowledgeSource>
+    val sources: List<KnowledgeSource>,
+    val thumbnailUrl: String? = null,
+    val sourceBadge: String = "Qelya · Savoir",
+    val isLiveSource: Boolean = false,
+    val wikiUrl: String? = null
 )
 
 /** `0x14` DataTable */
@@ -836,8 +848,28 @@ data class LiquidUiState(
     val isGatewayConnected: Boolean = false,
     val lastReceipt: PaymentSettlementReceipt? = null,
     val statusNotice: String? = null,
-    val lastErrorMessage: String? = null
-)
+    val lastErrorMessage: String? = null,
+    // v0.5.0 Live Engine, Persistence, Analytics & Onboarding State
+    val isLiveIntentLoading: Boolean = false,
+    val liveIntentStageLabel: String? = null,
+    val spendingHistory: List<SpendingPoint> = QelyaPersistedSnapshot.defaultSpendingHistory(),
+    val cardHistory: List<CardHistoryEntry> = emptyList(),
+    val quizHighScore: Int = 0,
+    val quizCurrentStreak: Int = 0,
+    val quizBestStreak: Int = 0,
+    val onboardingCompleted: Boolean = false,
+    val hapticsEnabled: Boolean = true,
+    val savedGatewayUrl: String = "",
+    val lastFxDate: String = "Taux de référence",
+    val isVoiceListening: Boolean = false
+) {
+    val activeTopPulse: ProactivePulse?
+        get() = proactivePulses.filter { it.status == PulseStatus.ACTIVE }.minByOrNull { it.priority }
+
+    val unreadProactiveCount: Int
+        get() = proactivePulses.count { it.status == PulseStatus.ACTIVE } +
+            pendingPermissions.count { it.status == PermissionStatus.PENDING }
+}
 
 // MARK: - Core Bridge Contract
 
@@ -876,6 +908,8 @@ interface LiquidCoreBridge {
     suspend fun snoozeProactivePulse(pulseId: String): List<ProactivePulse>
     suspend fun dismissProactivePulse(pulseId: String): List<ProactivePulse>
     suspend fun toggleProactiveRoutine(routineId: String): List<ProactiveRoutine>
+    suspend fun addProactiveRoutine(title: String, description: String, domain: AutonomyDomain): List<ProactiveRoutine> =
+        bootstrapProactiveRoutines()
 
     suspend fun updateGlobalAutonomy(level: AutonomyLevel): AutonomyPolicy
     suspend fun updateDomainAutonomy(domain: AutonomyDomain, level: AutonomyLevel): AutonomyPolicy
@@ -896,6 +930,13 @@ interface LiquidCoreBridge {
         signatureHex: String,
         idempotencyKey: String
     ): PaymentSettlementReceipt
+
+    suspend fun dispatchQuizCategory(category: QuizCategory?, shuffle: Boolean = false): EphemeralCard =
+        dispatchTelegraphicIntent("quiz ${category?.label.orEmpty()}".trim(), null)
+
+    suspend fun applyPersistedSnapshot(snapshot: QelyaPersistedSnapshot) {}
+
+    fun currentFxSnapshot(): FxRateSnapshot = FxRateSnapshot()
 }
 
 object LiquidCurrency {
@@ -922,13 +963,27 @@ object LiquidCurrency {
 
 class LiquidCoreStore(
     private val bridge: LiquidCoreBridge = LocalLiquidCoreBridge(),
-    val signer: PaymentChallengeSigner
+    val signer: PaymentChallengeSigner,
+    localStore: QelyaLocalStore? = null
 ) {
     private val _state = MutableStateFlow(LiquidUiState())
     val state: StateFlow<LiquidUiState> = _state.asStateFlow()
 
+    @Volatile
+    private var persistentStore: QelyaLocalStore? = localStore
+
+    private val cardCacheByHistoryId = linkedMapOf<String, EphemeralCard>()
+
+    fun attachLocalStore(store: QelyaLocalStore) {
+        persistentStore = store
+    }
+
     suspend fun hydrateFromCore() {
         runCatching {
+            val saved = persistentStore?.loadSnapshot()
+            if (saved != null) {
+                bridge.applyPersistedSnapshot(saved)
+            }
             val vault = bridge.bootstrapVaultState()
             val timeline = bridge.bootstrapTimelineState()
             val projects = bridge.bootstrapExecutionProjects()
@@ -940,6 +995,9 @@ class LiquidCoreStore(
             val audit = bridge.bootstrapAuditLog()
             val apps = bridge.bootstrapConnectedApps()
             val auth = bridge.bootstrapAuthProfile()
+            val fxDate = saved?.cachedFxDate?.ifBlank { bridge.currentFxSnapshot().date }
+                ?: bridge.currentFxSnapshot().date
+
             _state.update {
                 it.copy(
                     vaultState = vault,
@@ -953,6 +1011,14 @@ class LiquidCoreStore(
                     auditLog = audit,
                     connectedApps = apps,
                     authProfile = auth,
+                    spendingHistory = saved?.spendingHistory ?: it.spendingHistory,
+                    cardHistory = saved?.cardHistory ?: it.cardHistory,
+                    quizHighScore = saved?.quizHighScore ?: it.quizHighScore,
+                    quizBestStreak = saved?.quizBestStreak ?: it.quizBestStreak,
+                    onboardingCompleted = saved?.onboardingCompleted ?: it.onboardingCompleted,
+                    hapticsEnabled = saved?.hapticsEnabled ?: it.hapticsEnabled,
+                    savedGatewayUrl = saved?.gatewayUrl ?: it.savedGatewayUrl,
+                    lastFxDate = fxDate,
                     lastErrorMessage = null
                 )
             }
@@ -995,6 +1061,36 @@ class LiquidCoreStore(
         }
     }
 
+    fun setVoiceListening(listening: Boolean) {
+        _state.update { it.copy(isVoiceListening = listening) }
+    }
+
+    fun setOnboardingCompleted(completed: Boolean) {
+        _state.update { it.copy(onboardingCompleted = completed) }
+        persistCurrentState()
+    }
+
+    fun setHapticsEnabled(enabled: Boolean) {
+        _state.update {
+            it.copy(
+                hapticsEnabled = enabled,
+                statusNotice = if (enabled) "Retours haptiques activés" else "Retours haptiques désactivés"
+            )
+        }
+        persistCurrentState()
+    }
+
+    fun saveGatewayUrl(url: String) {
+        val cleaned = url.trim()
+        _state.update {
+            it.copy(
+                savedGatewayUrl = cleaned,
+                statusNotice = if (cleaned.isBlank()) "Mode autonome sur appareil" else "Passerelle enregistrée"
+            )
+        }
+        persistCurrentState()
+    }
+
     fun dismissTopEphemeralCard() {
         _state.update { current ->
             if (current.ephemeralStack.isEmpty()) current
@@ -1013,12 +1109,123 @@ class LiquidCoreStore(
     suspend fun submitTelegraphicIntent(rawQuery: String) {
         val trimmed = rawQuery.trim()
         if (trimmed.isEmpty()) return
+        _state.update {
+            it.copy(
+                isLiveIntentLoading = true,
+                liveIntentStageLabel = loadingStageForQuery(trimmed),
+                lastErrorMessage = null
+            )
+        }
         runCatching {
             val card = bridge.dispatchTelegraphicIntent(trimmed, _state.value.ephemeralStack.lastOrNull()?.cardId)
-            pushOrReplaceCard(card, clearQuery = true)
+            val fxDate = bridge.currentFxSnapshot().date
+            _state.update {
+                it.copy(
+                    isLiveIntentLoading = false,
+                    liveIntentStageLabel = null,
+                    lastFxDate = fxDate
+                )
+            }
+            pushOrReplaceCard(card, clearQuery = true, recordQuery = trimmed)
+        }.onFailure { err ->
+            _state.update {
+                it.copy(
+                    isLiveIntentLoading = false,
+                    liveIntentStageLabel = null,
+                    lastErrorMessage = err.message
+                )
+            }
+        }
+    }
+
+    suspend fun launchQuizCategory(category: QuizCategory? = null, shuffle: Boolean = true) {
+        runCatching {
+            val card = bridge.dispatchQuizCategory(category, shuffle)
+            pushOrReplaceCard(card, clearQuery = false, recordQuery = "quiz ${category?.label ?: "complet"}")
         }.onFailure { err ->
             _state.update { it.copy(lastErrorMessage = err.message) }
         }
+    }
+
+    fun recordQuizAnswer(correct: Boolean) {
+        _state.update { current ->
+            val nextStreak = if (correct) current.quizCurrentStreak + 1 else 0
+            val nextBestStreak = max(current.quizBestStreak, nextStreak)
+            current.copy(
+                quizCurrentStreak = nextStreak,
+                quizBestStreak = nextBestStreak
+            )
+        }
+        persistCurrentState()
+    }
+
+    fun recordQuizResult(score: Int, total: Int, bestStreakInRun: Int) {
+        _state.update { current ->
+            val nextHigh = max(current.quizHighScore, score)
+            val nextBestStreak = max(current.quizBestStreak, bestStreakInRun)
+            current.copy(
+                quizHighScore = nextHigh,
+                quizBestStreak = nextBestStreak,
+                statusNotice = "Quiz terminé : $score / $total · Meilleure série $nextBestStreak"
+            )
+        }
+        persistCurrentState()
+    }
+
+    suspend fun reopenHistoryEntry(entryId: String) {
+        val entry = _state.value.cardHistory.find { it.id == entryId } ?: return
+        val cached = cardCacheByHistoryId[entryId]
+        if (cached != null) {
+            pushOrReplaceCard(cached, clearQuery = false, recordQuery = null)
+        } else {
+            submitTelegraphicIntent(entry.query.ifBlank { entry.title })
+        }
+    }
+
+    fun togglePinHistoryCard(entryId: String) {
+        _state.update { current ->
+            val updated = current.cardHistory.map { entry ->
+                if (entry.id == entryId) entry.copy(pinned = !entry.pinned) else entry
+            }
+            val toggled = updated.find { it.id == entryId }
+            current.copy(
+                cardHistory = QelyaLocalStore.trimHistory(updated),
+                statusNotice = if (toggled?.pinned == true) "Carte épinglée aux favoris" else "Carte retirée des favoris"
+            )
+        }
+        persistCurrentState()
+    }
+
+    fun clearCardHistory(keepPinned: Boolean = true) {
+        _state.update { current ->
+            val next = if (keepPinned) current.cardHistory.filter { it.pinned } else emptyList()
+            current.copy(
+                cardHistory = next,
+                statusNotice = if (keepPinned) "Historique récent effacé" else "Historique effacé"
+            )
+        }
+        persistCurrentState()
+    }
+
+    fun spendingCategoryBreakdown(): List<SpendingCategoryBreakdown> =
+        QelyaLocalStore.computeCategoryBreakdown(_state.value.spendingHistory)
+
+    fun exportCardShareText(card: EphemeralCard): String {
+        val details = buildString {
+            appendLine(card.title)
+            if (card.subtitle.isNotBlank()) appendLine(card.subtitle)
+            card.nodes.forEach { node ->
+                when (node) {
+                    is PrimitiveNode.WeatherWidget -> appendLine("${node.data.city} : ${node.data.tempC}°C (${node.data.condition})")
+                    is PrimitiveNode.CalculatorCard -> appendLine("${node.data.expression} = ${node.data.resultDisplay} ${node.data.unit.orEmpty()}".trim())
+                    is PrimitiveNode.KnowledgeCard -> appendLine(node.data.summary)
+                    is PrimitiveNode.HeaderStat -> appendLine("${node.data.title} : ${node.data.value} ${node.data.unit}".trim())
+                    else -> Unit
+                }
+            }
+            append("Partagé depuis Qelya")
+        }
+        return details.trim()
     }
 
     suspend fun triggerVisionCapture(
@@ -1028,7 +1235,7 @@ class LiquidCoreStore(
         runCatching {
             val card = bridge.dispatchVisionCapture(sceneId, ocrHint)
             _state.update { it.copy(isVisionViewfinderOpen = false) }
-            pushOrReplaceCard(card, clearQuery = false)
+            pushOrReplaceCard(card, clearQuery = false, recordQuery = ocrHint)
         }.onFailure { err ->
             _state.update { it.copy(lastErrorMessage = err.message) }
         }
@@ -1037,7 +1244,7 @@ class LiquidCoreStore(
     suspend fun triggerVoiceMutation(transcript: String) {
         runCatching {
             val card = bridge.dispatchVoiceMutation(transcript, _state.value.ephemeralStack.lastOrNull()?.cardId)
-            pushOrReplaceCard(card, clearQuery = false)
+            pushOrReplaceCard(card, clearQuery = false, recordQuery = transcript)
         }.onFailure { err ->
             _state.update { it.copy(lastErrorMessage = err.message) }
         }
@@ -1055,16 +1262,37 @@ class LiquidCoreStore(
 
     private suspend fun updateSubscriptionStatus(subscriptionId: String, status: VirtualCardStatus) {
         runCatching {
+            val previousSub = _state.value.vaultState.subscriptions.find { it.id == subscriptionId }
             val updated = bridge.updateSubscriptionStatus(subscriptionId, status)
+            val refreshedVault = bridge.bootstrapVaultState()
             _state.update { state ->
+                val wasFrozen = previousSub?.status?.isFrozen == true
+                val nowFrozen = updated.status.isFrozen
+                val nextReserved = if (refreshedVault.reservedBudgetMinor != state.vaultState.reservedBudgetMinor) {
+                    refreshedVault.reservedBudgetMinor
+                } else {
+                    when {
+                        !wasFrozen && nowFrozen -> max(0L, state.vaultState.reservedBudgetMinor - updated.amountMinor)
+                        wasFrozen && !nowFrozen -> state.vaultState.reservedBudgetMinor + updated.amountMinor
+                        else -> state.vaultState.reservedBudgetMinor
+                    }
+                }
+                val notice = when {
+                    !wasFrozen && nowFrozen -> "${updated.merchantName} gelé · +${LiquidCurrency.format(updated.amountMinor, updated.currency)} libérés"
+                    wasFrozen && !nowFrozen -> "${updated.merchantName} réactivé"
+                    else -> "Plafond ${updated.merchantName} mis à jour"
+                }
                 state.copy(
                     vaultState = state.vaultState.copy(
+                        reservedBudgetMinor = nextReserved,
                         subscriptions = state.vaultState.subscriptions.map {
                             if (it.id == subscriptionId) updated else it
                         }
-                    )
+                    ),
+                    statusNotice = notice
                 )
             }
+            persistCurrentState()
         }.onFailure { err ->
             _state.update { it.copy(lastErrorMessage = err.message) }
         }
@@ -1097,7 +1325,7 @@ class LiquidCoreStore(
     suspend fun launchP2pTransfer(recipientName: String, amountMinor: Long, note: String) {
         runCatching {
             val card = bridge.createP2pTransferCard(recipientName, amountMinor, note)
-            pushOrReplaceCard(card, clearQuery = false)
+            pushOrReplaceCard(card, clearQuery = false, recordQuery = "Envoyer à $recipientName")
         }.onFailure { err ->
             _state.update { it.copy(lastErrorMessage = err.message) }
         }
@@ -1224,7 +1452,7 @@ class LiquidCoreStore(
             val (card, updatedPulses) = bridge.actOnProactivePulse(pulseId)
             _state.update { it.copy(proactivePulses = updatedPulses) }
             if (card != null) {
-                pushOrReplaceCard(card, clearQuery = false)
+                pushOrReplaceCard(card, clearQuery = false, recordQuery = card.title)
             }
         }
     }
@@ -1247,13 +1475,39 @@ class LiquidCoreStore(
         runCatching {
             val updated = bridge.toggleProactiveRoutine(routineId)
             _state.update { it.copy(proactiveRoutines = updated) }
+            persistCurrentState()
         }
+    }
+
+    suspend fun addCustomRoutine(title: String, description: String, domain: AutonomyDomain) {
+        val trimmedTitle = title.trim()
+        if (trimmedTitle.isEmpty()) return
+        runCatching {
+            val updated = bridge.addProactiveRoutine(trimmedTitle, description.trim(), domain)
+            _state.update {
+                it.copy(
+                    proactiveRoutines = updated,
+                    statusNotice = "Routine « $trimmedTitle » ajoutée"
+                )
+            }
+            persistCurrentState()
+        }
+    }
+
+    fun triggerRoutineNotification(context: Context, routineId: String): Boolean {
+        val routine = _state.value.proactiveRoutines.find { it.id == routineId } ?: return false
+        return QelyaNotificationHelper.postRoutineTriggered(
+            context = context,
+            routine = routine,
+            summary = routine.description
+        )
     }
 
     suspend fun updateGlobalAutonomy(level: AutonomyLevel) {
         runCatching {
             val updated = bridge.updateGlobalAutonomy(level)
             _state.update { it.copy(autonomyPolicy = updated, statusNotice = "Autonomie : ${level.title}") }
+            persistCurrentState()
         }
     }
 
@@ -1261,12 +1515,14 @@ class LiquidCoreStore(
         runCatching {
             val updated = bridge.updateDomainAutonomy(domain, level)
             _state.update { it.copy(autonomyPolicy = updated) }
+            persistCurrentState()
         }
     }
 
     suspend fun resolvePermission(requestId: String, decision: PermissionDecision) {
         runCatching {
             val (nextPerms, nextAudit, followUpCard) = bridge.resolvePermission(requestId, decision)
+            val refreshedPolicy = bridge.bootstrapAutonomyPolicy()
             val nextStatus = when (decision) {
                 PermissionDecision.APPROVE_ONCE -> PermissionStatus.APPROVED_ONCE
                 PermissionDecision.APPROVE_ALWAYS_DOMAIN -> PermissionStatus.APPROVED_ALWAYS
@@ -1283,14 +1539,16 @@ class LiquidCoreStore(
                     )
                 }
                 state.copy(
+                    autonomyPolicy = refreshedPolicy,
                     pendingPermissions = nextPerms,
                     auditLog = nextAudit,
                     ephemeralStack = patchedStack,
                     statusNotice = decision.label
                 )
             }
+            persistCurrentState()
             if (followUpCard != null && decision != PermissionDecision.DENY) {
-                pushOrReplaceCard(followUpCard, clearQuery = false)
+                pushOrReplaceCard(followUpCard, clearQuery = false, recordQuery = followUpCard.title)
             }
         }
     }
@@ -1306,13 +1564,14 @@ class LiquidCoreStore(
         runCatching {
             val updated = bridge.toggleConnectedApp(serverId)
             _state.update { it.copy(connectedApps = updated) }
+            persistCurrentState()
         }
     }
 
     suspend fun testConnectedApp(serverId: String) {
         runCatching {
             val card = bridge.testConnectedApp(serverId)
-            pushOrReplaceCard(card, clearQuery = false)
+            pushOrReplaceCard(card, clearQuery = false, recordQuery = card.title)
         }
     }
 
@@ -1320,6 +1579,7 @@ class LiquidCoreStore(
         runCatching {
             val updated = bridge.registerConnectedApp(name, endpointUrl, category)
             _state.update { it.copy(connectedApps = updated, statusNotice = "$name connecté") }
+            persistCurrentState()
         }
     }
 
@@ -1365,19 +1625,29 @@ class LiquidCoreStore(
                 location = "Paris",
                 items = listOf(trigger.merchantName to trigger.amountMinor)
             )
+            val updatedSpending = current.spendingHistory.toMutableList().apply {
+                if (isNotEmpty()) {
+                    val last = last()
+                    this[lastIndex] = last.copy(amountMinor = last.amountMinor + trigger.amountMinor)
+                } else {
+                    add(SpendingPoint("Auj.", trigger.amountMinor, "Paiements"))
+                }
+            }
             current.copy(
                 lastReceipt = receipt,
                 lastErrorMessage = null,
+                spendingHistory = updatedSpending,
                 vaultState = current.vaultState.copy(
                     checkingBalanceMinor = max(0L, current.vaultState.checkingBalanceMinor - trigger.amountMinor),
                     recentTransactions = listOf(newTx) + current.vaultState.recentTransactions
                 )
             )
         }
+        persistCurrentState()
         return receipt
     }
 
-    private fun pushOrReplaceCard(card: EphemeralCard, clearQuery: Boolean) {
+    private fun pushOrReplaceCard(card: EphemeralCard, clearQuery: Boolean, recordQuery: String? = null) {
         _state.update { current ->
             val existingIndex = current.ephemeralStack.indexOfFirst { it.cardId == card.cardId }
             val nextStack = if (existingIndex >= 0) {
@@ -1385,18 +1655,98 @@ class LiquidCoreStore(
             } else {
                 current.ephemeralStack + card
             }
+            val nextHistory = if (recordQuery != null) {
+                val entry = CardHistoryEntry(
+                    id = "hist_${card.cardId}_${System.currentTimeMillis() % 10_000L}",
+                    cardId = card.cardId,
+                    title = card.title,
+                    subtitle = card.subtitle,
+                    sourceLabel = card.sourceLabel,
+                    query = recordQuery,
+                    tone = card.tone,
+                    timestampEpochMs = System.currentTimeMillis(),
+                    pinned = false
+                )
+                val merged = QelyaLocalStore.appendCardHistory(current.cardHistory, entry)
+                merged.firstOrNull { it.cardId == card.cardId }?.let { stored ->
+                    cardCacheByHistoryId[stored.id] = card
+                }
+                merged
+            } else {
+                current.cardHistory
+            }
             current.copy(
                 ephemeralStack = nextStack,
+                cardHistory = nextHistory,
                 omniQueryText = if (clearQuery) "" else current.omniQueryText,
                 lastErrorMessage = null
             )
+        }
+        if (recordQuery != null) {
+            persistCurrentState()
+        }
+    }
+
+    private fun persistCurrentState() {
+        val store = persistentStore ?: return
+        val current = _state.value
+        val frozenIds = current.vaultState.subscriptions
+            .filter { it.status.isFrozen }
+            .map { it.id }
+            .toSet()
+        val capped = current.vaultState.subscriptions
+            .mapNotNull { sub ->
+                val status = sub.status
+                if (status is VirtualCardStatus.Capped) sub.id to status.limitMinor else null
+            }
+            .toMap()
+        val defaultRoutineIds = LocalLiquidCoreBridge.defaultProactiveRoutines().map { it.id }.toSet()
+        val customRoutines = current.proactiveRoutines.filterNot { it.id in defaultRoutineIds }
+        val routineStates = current.proactiveRoutines.associate { it.id to it.active }
+        val domainLevels = current.autonomyPolicy.domainLevels.mapKeys { it.key.wireKey }.mapValues { it.value.level }
+        val appStates = current.connectedApps.associate { it.serverId to it.connected }
+        val fx = bridge.currentFxSnapshot()
+
+        store.saveSnapshot(
+            QelyaPersistedSnapshot(
+                checkingBalanceMinor = current.vaultState.checkingBalanceMinor,
+                reservedBudgetMinor = current.vaultState.reservedBudgetMinor,
+                frozenSubscriptionIds = frozenIds,
+                cappedSubscriptions = capped,
+                customRoutines = customRoutines,
+                routineActiveStates = routineStates,
+                autonomyGlobalLevel = current.autonomyPolicy.globalLevel.level,
+                autonomyDomainLevels = domainLevels,
+                connectedAppStates = appStates,
+                cardHistory = current.cardHistory,
+                quizHighScore = current.quizHighScore,
+                quizBestStreak = current.quizBestStreak,
+                onboardingCompleted = current.onboardingCompleted,
+                gatewayUrl = current.savedGatewayUrl,
+                hapticsEnabled = current.hapticsEnabled,
+                spendingHistory = current.spendingHistory,
+                cachedFxRates = if (fx.isLive) fx.rates else emptyMap(),
+                cachedFxDate = if (fx.isLive) fx.date else current.lastFxDate
+            )
+        )
+    }
+
+    private fun loadingStageForQuery(query: String): String {
+        val lower = query.lowercase(Locale.FRANCE)
+        return when {
+            lower.contains("météo") || lower.contains("meteo") || lower.contains("pluie") || lower.contains("weather") -> "Météo en direct…"
+            lower.contains("usd") || lower.contains("eur") || lower.contains("yen") || lower.contains("devise") || lower.contains("convertir") -> "Taux BCE en direct…"
+            lower.startsWith("qui est") || lower.startsWith("c'est quoi") || lower.startsWith("explique") || lower.startsWith("qu'est-ce") -> "Recherche Wikipédia…"
+            else -> "Génération de la carte…"
         }
     }
 }
 
 // MARK: - Deterministic Local Consumer Engine (Offline-First Fallback)
 
-class LocalLiquidCoreBridge : LiquidCoreBridge {
+class LocalLiquidCoreBridge(
+    private val liveData: QelyaLiveDataService = QelyaLiveDataService()
+) : LiquidCoreBridge {
     private val mutex = Mutex()
     private val random = SecureRandom()
     private var vault = defaultVaultState()
@@ -1427,57 +1777,179 @@ class LocalLiquidCoreBridge : LiquidCoreBridge {
     override suspend fun bootstrapConnectedApps(): List<McpAppServer> = mutex.withLock { connectedApps }
     override suspend fun bootstrapAuthProfile(): AuthUserProfile = mutex.withLock { authProfile }
 
-    override suspend fun dispatchTelegraphicIntent(query: String, activeCardId: Long?): EphemeralCard = mutex.withLock {
-        val lower = query.lowercase(Locale.FRANCE)
-        val cardId = nextCardId++
+    override fun currentFxSnapshot(): FxRateSnapshot = liveData.currentFxSnapshot()
 
-        if (lower.contains("météo") || lower.contains("meteo") || lower.contains("pluie") || lower.contains("temps") || lower.contains("weather")) {
-            return@withLock buildWeatherCard(cardId)
+    override suspend fun applyPersistedSnapshot(snapshot: QelyaPersistedSnapshot) = mutex.withLock {
+        val hydratedSubs = vault.subscriptions.map { sub ->
+            when {
+                sub.id in snapshot.frozenSubscriptionIds -> sub.copy(status = VirtualCardStatus.Frozen)
+                snapshot.cappedSubscriptions.containsKey(sub.id) ->
+                    sub.copy(status = VirtualCardStatus.Capped(snapshot.cappedSubscriptions.getValue(sub.id)))
+                else -> sub.copy(status = VirtualCardStatus.Active)
+            }
+        }
+        vault = vault.copy(
+            checkingBalanceMinor = snapshot.checkingBalanceMinor,
+            reservedBudgetMinor = snapshot.reservedBudgetMinor,
+            subscriptions = hydratedSubs
+        )
+
+        val mergedRoutines = (defaultProactiveRoutines() + snapshot.customRoutines)
+            .distinctBy { it.id }
+            .map { rt ->
+                val savedActive = snapshot.routineActiveStates[rt.id]
+                if (savedActive != null) rt.copy(active = savedActive) else rt
+            }
+        routines = mergedRoutines
+
+        val domainLevels = policy.domainLevels.toMutableMap()
+        snapshot.autonomyDomainLevels.forEach { (wireKey, level) ->
+            domainLevels[AutonomyDomain.fromWire(wireKey)] = AutonomyLevel.fromInt(level)
+        }
+        policy = AutonomyPolicy(
+            globalLevel = AutonomyLevel.fromInt(snapshot.autonomyGlobalLevel),
+            domainLevels = domainLevels
+        )
+
+        if (snapshot.connectedAppStates.isNotEmpty()) {
+            connectedApps = connectedApps.map { app ->
+                val savedConn = snapshot.connectedAppStates[app.serverId]
+                if (savedConn != null) app.copy(connected = savedConn) else app
+            }
         }
 
-        if (lower.contains("prêt") || lower.contains("pret") || lower.contains("crédit") || lower.contains("calcul") || lower.contains("tva") || lower.contains("euro") || lower.contains("yen") || lower.contains("simulat")) {
-            return@withLock buildCalculatorCard(cardId, lower)
+        if (snapshot.cachedFxRates.isNotEmpty()) {
+            liveData.seedCachedFx(snapshot.cachedFxRates, snapshot.cachedFxDate)
+        }
+    }
+
+    override suspend fun dispatchTelegraphicIntent(query: String, activeCardId: Long?): EphemeralCard {
+        val trimmed = query.trim()
+        val lower = trimmed.lowercase(Locale.FRANCE)
+        val cardId = mutex.withLock { nextCardId++ }
+
+        // 1. Live Weather (Open-Meteo + crisp offline fallback for any city)
+        if (lower.contains("météo") || lower.contains("meteo") || lower.contains("pluie") ||
+            lower.contains("quel temps") || lower.startsWith("temps à") || lower.startsWith("temps a") ||
+            lower.contains("weather")
+        ) {
+            val startedMs = System.currentTimeMillis()
+            val weatherData = liveData.fetchLiveWeather(trimmed)
+                ?: QelyaLiveDataService.offlineFallbackWeather(trimmed)
+            val elapsed = max(12, (System.currentTimeMillis() - startedMs).toInt())
+            return buildWeatherCard(cardId, weatherData, elapsed)
         }
 
-        if (lower.contains("quiz") || lower.contains("test") || lower.contains("choisir") || lower.contains("guide")) {
-            return@withLock buildQuizCard(cardId, guided = lower.contains("choisir") || lower.contains("guide"))
+        // 2. Live ECB FX & Smart Math / Finance Calculator
+        if (QelyaMathAndFxEngine.looksLikeCalculationQuery(trimmed)) {
+            val startedMs = System.currentTimeMillis()
+            val needsFx = lower.contains("usd") || lower.contains("eur") || lower.contains("gbp") ||
+                lower.contains("chf") || lower.contains("jpy") || lower.contains("yen") ||
+                lower.contains("xof") || lower.contains("fcfa") || lower.contains("dollar") ||
+                lower.contains("devise") || lower.contains("convertir")
+            val fxSnapshot = if (needsFx) liveData.fetchLiveFxRates() else liveData.currentFxSnapshot()
+            val calcData = QelyaMathAndFxEngine.resolveCalculation(trimmed, fxSnapshot)
+            if (calcData != null) {
+                val elapsed = max(11, (System.currentTimeMillis() - startedMs).toInt())
+                return buildCalculatorCard(cardId, calcData, elapsed)
+            }
         }
 
-        if (lower.contains("macron") || lower.contains("président") || lower.contains("president") || lower.contains("elysée") || lower.contains("elysee") || lower.contains("tokyo") || lower.contains("champs") || lower.contains("histoire") || lower.contains("savoir") || (lower.contains("paris") && lower.contains("guide"))) {
+        // 3. Expanded 5-Category Interactive Quiz & Guided Choice
+        if (lower.contains("quiz") || lower.contains("test") || lower.contains("choisir") ||
+            (lower.contains("guide") && (lower.contains("week") || lower.contains("choisir")))
+        ) {
+            val guided = lower.contains("choisir")
+            val category = QelyaQuizEngine.detectCategoryFromQuery(trimmed)
+            return buildQuizCard(cardId, guided = guided, category = category, shuffle = false)
+        }
+
+        // 4. Curated Knowledge Profiles (instant & deterministic)
+        if (lower.contains("macron") || lower.contains("président") || lower.contains("president") ||
+            lower.contains("elysée") || lower.contains("elysee") ||
+            lower.contains("champs") || lower.contains("guide tokyo") ||
+            (lower.contains("tokyo") && !lower.startsWith("qui est") && !lower.startsWith("c'est quoi") && !lower.startsWith("explique"))
+        ) {
             val topic = when {
-                lower.contains("macron") || lower.contains("président") || lower.contains("president") || lower.contains("elysée") || lower.contains("elysee") -> "macron"
+                lower.contains("macron") || lower.contains("président") || lower.contains("president") ||
+                    lower.contains("elysée") || lower.contains("elysee") -> "macron"
                 lower.contains("tokyo") -> "tokyo"
                 else -> "champs_elysees"
             }
-            return@withLock buildKnowledgeCard(cardId, topic = topic)
+            return buildKnowledgeCard(cardId, topic = topic)
         }
 
+        // 5. Structured Domain Intents (Tables, Permissions, Split, Transit, Price, Subscriptions)
         if (lower.contains("tableau") || lower.contains("comparatif") || lower.contains("forfait") || lower.contains("train")) {
-            return@withLock buildDataTableCard(cardId)
+            return buildDataTableCard(cardId)
         }
 
         if (lower.contains("permission") || lower.contains("autoris") || lower.contains("approb") || lower.contains("mail") || lower.contains("gmail")) {
-            return@withLock buildPermissionCard(cardId)
+            return mutex.withLock { buildPermissionCard(cardId) }
         }
 
         if (lower.contains("split") || lower.contains("partag") || lower.contains("addition") || lower.contains("note")) {
-            return@withLock buildSplitCard(cardId)
+            return mutex.withLock { buildSplitCard(cardId) }
         }
 
         if (lower.contains("rer") || lower.contains("métro") || lower.contains("metro") || lower.contains("retard") || lower.contains("itinéraire") || lower.contains("rentrer")) {
-            return@withLock buildTransitCard(cardId)
+            return mutex.withLock { buildTransitCard(cardId) }
         }
 
         if (lower.contains("prix") || lower.contains("sony") || lower.contains("casque") || lower.contains("compare")) {
-            return@withLock buildVisionCard(cardId, "retail_product", query)
+            return buildVisionCard(cardId, "retail_product", trimmed)
         }
 
         if (lower.contains("abonnement") || lower.contains("netflix") || lower.contains("spotify")) {
-            return@withLock buildSubscriptionCard(cardId)
+            return mutex.withLock { buildSubscriptionCard(cardId) }
+        }
+
+        // 6. Live French Wikipedia Knowledge for ANY question ("Qui est ...", "C'est quoi ...", "Explique ...", etc.)
+        val isLunchIntent = lower.contains("déjeuner") || lower.contains("dejeuner") || lower.contains("marais") ||
+            lower.contains("manger") || lower.contains("resto") || lower.contains("restaurant") ||
+            lower.contains("table") || lower.contains("dîner") || lower.contains("diner")
+
+        val isExplicitKnowledge = lower.startsWith("qui est") || lower.startsWith("qui était") ||
+            lower.startsWith("c'est quoi") || lower.startsWith("qu'est-ce") ||
+            lower.startsWith("explique") || lower.startsWith("parle-moi") ||
+            lower.startsWith("parle moi") || lower.contains("définition") ||
+            lower.contains("definition") || lower.contains("savoir") ||
+            lower.contains("histoire") || lower.contains("wikip")
+
+        if (!isLunchIntent && (isExplicitKnowledge || trimmed.length >= 3)) {
+            val startedMs = System.currentTimeMillis()
+            val liveWiki = liveData.fetchLiveWikipedia(trimmed)
+            if (liveWiki != null) {
+                val elapsed = max(18, (System.currentTimeMillis() - startedMs).toInt())
+                return buildLiveKnowledgeCard(cardId, liveWiki, elapsed)
+            }
+            if (isExplicitKnowledge) {
+                val topicLabel = QelyaLiveDataService.extractKnowledgeTopic(trimmed)
+                    .replaceFirstChar { it.titlecase(Locale.FRANCE) }
+                    .ifBlank { "Savoir Qelya" }
+                val fallbackKnowledge = KnowledgeCardData(
+                    entityTitle = topicLabel,
+                    categoryBadge = "SAVOIR · HORS LIGNE",
+                    subtitle = "Fiche prête dès le retour de la connexion",
+                    summary = "Qelya n'a pas pu joindre Wikipédia pour « $topicLabel » en mode hors ligne. Vérifiez votre connexion ou explorez nos fiches intégrées.",
+                    imageKey = null,
+                    keyFacts = listOf(
+                        KeyFact("Sujet", topicLabel),
+                        KeyFact("Mode", "Hors ligne")
+                    ),
+                    sections = listOf(
+                        KnowledgeSection("Suggestions disponibles hors ligne", "Demandez « Emmanuel Macron », « Champs-Élysées », « Guide Tokyo » ou lancez un quiz interactif.")
+                    ),
+                    sources = listOf(KnowledgeSource("Qelya Savoir", "qelya.app")),
+                    sourceBadge = "Qelya · Hors ligne",
+                    isLiveSource = false
+                )
+                return buildLiveKnowledgeCard(cardId, fallbackKnowledge, 12)
+            }
         }
 
         // Default flagship card: Marais Lunch Finder
-        EphemeralCard(
+        return EphemeralCard(
             cardId = cardId,
             title = "Déjeuner dans le Marais",
             subtitle = "3 tables sélectionnées · moins de 8 min à pied",
@@ -1522,6 +1994,11 @@ class LocalLiquidCoreBridge : LiquidCoreBridge {
             latencyMs = 19,
             suggestedVoiceMutations = listOf("Version végétarienne", "Moins de 15 €", "Partager à 3")
         )
+    }
+
+    override suspend fun dispatchQuizCategory(category: QuizCategory?, shuffle: Boolean): EphemeralCard {
+        val cardId = mutex.withLock { nextCardId++ }
+        return buildQuizCard(cardId = cardId, guided = false, category = category, shuffle = shuffle)
     }
 
     override suspend fun dispatchVisionCapture(sceneId: String, ocrHint: String): EphemeralCard = mutex.withLock {
@@ -1610,8 +2087,17 @@ class LocalLiquidCoreBridge : LiquidCoreBridge {
     override suspend fun updateSubscriptionStatus(subscriptionId: String, status: VirtualCardStatus): SubscriptionRecord = mutex.withLock {
         val idx = vault.subscriptions.indexOfFirst { it.id == subscriptionId }
         require(idx >= 0) { "Abonnement introuvable" }
-        val updated = vault.subscriptions[idx].copy(status = status)
+        val previous = vault.subscriptions[idx]
+        val updated = previous.copy(status = status)
+        val wasFrozen = previous.status.isFrozen
+        val nowFrozen = updated.status.isFrozen
+        val nextReserved = when {
+            !wasFrozen && nowFrozen -> max(0L, vault.reservedBudgetMinor - previous.amountMinor)
+            wasFrozen && !nowFrozen -> vault.reservedBudgetMinor + previous.amountMinor
+            else -> vault.reservedBudgetMinor
+        }
         vault = vault.copy(
+            reservedBudgetMinor = nextReserved,
             subscriptions = vault.subscriptions.toMutableList().apply { this[idx] = updated }
         )
         updated
@@ -1804,6 +2290,22 @@ class LocalLiquidCoreBridge : LiquidCoreBridge {
         routines
     }
 
+    override suspend fun addProactiveRoutine(
+        title: String,
+        description: String,
+        domain: AutonomyDomain
+    ): List<ProactiveRoutine> = mutex.withLock {
+        val created = ProactiveRoutine(
+            id = "rt_custom_${UUID.randomUUID().toString().take(6)}",
+            title = title.trim(),
+            description = description.ifBlank { "Routine personnalisée active sur votre appareil." },
+            domain = domain,
+            active = true
+        )
+        routines = routines + created
+        routines
+    }
+
     override suspend fun updateGlobalAutonomy(level: AutonomyLevel): AutonomyPolicy = mutex.withLock {
         policy = policy.copy(globalLevel = level)
         policy
@@ -1940,105 +2442,59 @@ class LocalLiquidCoreBridge : LiquidCoreBridge {
 
     // MARK: - Rich Card Builders (All 21 Primitives Covered)
 
-    private fun buildWeatherCard(cardId: Long): EphemeralCard = EphemeralCard(
+    private fun buildWeatherCard(
+        cardId: Long,
+        weatherData: WeatherWidgetData,
+        latencyMs: Int
+    ): EphemeralCard = EphemeralCard(
         cardId = cardId,
-        title = "Météo à Paris",
-        subtitle = "Le Marais · Prévisions heure par heure",
-        sourceLabel = "Météo en direct",
+        title = "Météo à ${weatherData.city}",
+        subtitle = "${weatherData.country} · ${weatherData.condition}",
+        sourceLabel = weatherData.sourceBadge,
         tone = SemanticTone.ACTION,
         nodes = listOf(
-            PrimitiveNode.WeatherWidget(
-                "wx_paris",
-                WeatherWidgetData(
-                    city = "Paris",
-                    country = "France",
-                    condition = "Éclaircies puis averse légère",
-                    iconKind = "partly_cloudy",
-                    tempC = 14,
-                    feelsLikeC = 13,
-                    humidityPct = 62,
-                    windKmh = 18,
-                    uvIndex = 3,
-                    advice = "Prenez un parapluie compact : petite averse attendue vers 17h sur le trajet retour.",
-                    hourly = listOf(
-                        HourlyWeather("13h", 14, 10),
-                        HourlyWeather("15h", 16, 15),
-                        HourlyWeather("17h", 13, 65),
-                        HourlyWeather("19h", 11, 40),
-                        HourlyWeather("21h", 10, 15),
-                        HourlyWeather("23h", 9, 5)
-                    ),
-                    daily = listOf(
-                        DailyWeather("Auj.", "rain", 9, 16, 65),
-                        DailyWeather("Sam.", "sun", 8, 18, 5),
-                        DailyWeather("Dim.", "partly_cloudy", 10, 19, 15),
-                        DailyWeather("Lun.", "cloud", 11, 15, 30),
-                        DailyWeather("Mar.", "sun", 9, 20, 0)
-                    )
-                )
-            ),
+            PrimitiveNode.WeatherWidget("wx_${weatherData.city.lowercase(Locale.US)}", weatherData),
             PrimitiveNode.ActionChipRow(
                 "wx_chips",
                 listOf(
-                    ActionChipItem("c_tokyo", "Météo Tokyo", "guide tokyo", SemanticTone.ACTION),
+                    ActionChipItem("c_dakar", "Météo Dakar", "météo dakar", SemanticTone.ACTION),
+                    ActionChipItem("c_tokyo", "Météo Tokyo", "météo tokyo", SemanticTone.ACTION),
                     ActionChipItem("c_rer", "Trafic RER A", "rer itinéraire", SemanticTone.ALERT)
                 )
             )
         ),
-        latencyMs = 14,
-        suggestedVoiceMutations = listOf("Et ce week-end ?", "Comparer avec Tokyo")
+        latencyMs = latencyMs,
+        suggestedVoiceMutations = listOf("Météo à Dakar", "Météo à Tokyo", "Météo à Lyon")
     )
 
-    private fun buildCalculatorCard(cardId: Long, lower: String): EphemeralCard {
-        val isVat = lower.contains("tva")
-        val isFx = lower.contains("yen") || lower.contains("devise")
-        val calcData = when {
-            isVat -> CalculatorCardData(
-                title = "Calculateur TVA France",
-                expression = "1 200 € HT × 1,20",
-                resultDisplay = "1 440,00 €",
-                unit = "TTC",
-                mode = "tva",
-                formulaSteps = listOf(
-                    "Montant hors taxes : 1 200,00 €",
-                    "Taux normal applicable : 20 %",
-                    "TVA collectée : 240,00 €"
-                ),
-                sliders = listOf(
-                    CalcSlider("amount", "Montant HT", 1200.0, 100.0, 10000.0, 50.0, "€"),
-                    CalcSlider("vat", "Taux de TVA", 20.0, 5.5, 20.0, 0.5, "%")
+    private fun buildCalculatorCard(
+        cardId: Long,
+        calcData: CalculatorCardData,
+        latencyMs: Int
+    ): EphemeralCard {
+        val nodes = buildList {
+            add(PrimitiveNode.CalculatorCard("calc_main", calcData))
+            if (calcData.mode == "currency" && calcData.fxRatesSummary.isNotEmpty()) {
+                add(
+                    PrimitiveNode.DataTable(
+                        "tbl_fx_live",
+                        DataTableData(
+                            caption = calcData.sourceBadge,
+                            columns = listOf("Paire", "Taux indicatif"),
+                            rows = calcData.fxRatesSummary.map { (pair, rate) -> listOf(pair, rate) },
+                            highlightRow = 0
+                        )
+                    )
                 )
-            )
-            isFx -> CalculatorCardData(
-                title = "Convertisseur Euro · Yen",
-                expression = "500 € × 164,2 ¥",
-                resultDisplay = "82 100 ¥",
-                unit = "JPY",
-                mode = "currency",
-                formulaSteps = listOf(
-                    "Taux interbancaire en direct : 1 € = 164,20 ¥",
-                    "0 € de commission carte voyage"
-                ),
-                sliders = listOf(
-                    CalcSlider("amount", "Montant en euros", 500.0, 20.0, 5000.0, 20.0, "€"),
-                    CalcSlider("rate", "Taux EUR / JPY", 164.2, 150.0, 175.0, 0.2, "¥")
-                )
-            )
-            else -> CalculatorCardData(
-                title = "Simulateur de prêt immobilier",
-                expression = "250 000 € · 20 ans · 3,40 %",
-                resultDisplay = "1 437,25 €",
-                unit = "/ mois",
-                mode = "loan",
-                formulaSteps = listOf(
-                    "Capital emprunté : 250 000 €",
-                    "Mensualité hors assurance calculée sur 240 mois",
-                    "Coût total estimé des intérêts : 94 940 €"
-                ),
-                sliders = listOf(
-                    CalcSlider("principal", "Capital emprunté", 250000.0, 50000.0, 600000.0, 5000.0, "€"),
-                    CalcSlider("years", "Durée", 20.0, 7.0, 25.0, 1.0, "ans"),
-                    CalcSlider("rate", "Taux annuel", 3.4, 1.5, 5.5, 0.1, "%")
+            }
+            add(
+                PrimitiveNode.ActionChipRow(
+                    "calc_chips",
+                    listOf(
+                        ActionChipItem("c_fx_usd", "150 USD → EUR", "150 USD en EUR", SemanticTone.FINANCE),
+                        ActionChipItem("c_tip", "Pourboire 86€", "pourboire 86€ à 4", SemanticTone.ACTION),
+                        ActionChipItem("c_loan", "Prêt 250k€", "prêt 250000 20 ans", SemanticTone.FINANCE)
+                    )
                 )
             )
         }
@@ -2046,15 +2502,20 @@ class LocalLiquidCoreBridge : LiquidCoreBridge {
             cardId = cardId,
             title = calcData.title,
             subtitle = "Ajustez les curseurs pour recalculer instantanément",
-            sourceLabel = "Simulateur interactif",
+            sourceLabel = calcData.sourceBadge,
             tone = SemanticTone.FINANCE,
-            nodes = listOf(PrimitiveNode.CalculatorCard("calc_main", calcData)),
-            latencyMs = 11,
-            suggestedVoiceMutations = listOf("Passer sur 25 ans", "Calculer la TVA")
+            nodes = nodes,
+            latencyMs = latencyMs,
+            suggestedVoiceMutations = listOf("150 USD en EUR", "18% de 640", "Pourboire 86€ à 4")
         )
     }
 
-    private fun buildQuizCard(cardId: Long, guided: Boolean): EphemeralCard {
+    private fun buildQuizCard(
+        cardId: Long,
+        guided: Boolean,
+        category: QuizCategory? = null,
+        shuffle: Boolean = false
+    ): EphemeralCard {
         val quiz = if (guided) {
             QuizCardData(
                 topic = "Votre prochain week-end",
@@ -2083,37 +2544,24 @@ class LocalLiquidCoreBridge : LiquidCoreBridge {
                         correctOptionId = null,
                         explanation = "Sélection enregistrée : vos idées de week-end sont prêtes."
                     )
-                )
+                ),
+                categoryId = "guided",
+                availableCategories = QuizCategory.entries
             )
         } else {
-            QuizCardData(
-                topic = "Culture Express · Tokyo",
-                mode = "quiz",
-                intro = "Testez vos réflexes avant votre voyage au Japon.",
-                questions = listOf(
-                    QuizQuestion(
-                        id = "q1",
-                        prompt = "Quelle carte sans contact permet de prendre le métro à Tokyo instantanément ?",
-                        options = listOf(
-                            QuizOption("a", "Suica / Pasmo", "Rechargeable directement sur mobile"),
-                            QuizOption("b", "Oyster Card", "Utilisée à Londres"),
-                            QuizOption("c", "Navigo Easy", "Réseau Île-de-France")
-                        ),
-                        correctOptionId = "a",
-                        explanation = "Suica et Pasmo fonctionnent dans tout le métro, les bus et les konbini de Tokyo."
-                    ),
-                    QuizQuestion(
-                        id = "q2",
-                        prompt = "Faut-il laisser un pourboire au restaurant au Japon ?",
-                        options = listOf(
-                            QuizOption("a", "Oui, 15 % minimum"),
-                            QuizOption("b", "Non, le service est toujours inclus"),
-                            QuizOption("c", "Uniquement le soir")
-                        ),
-                        correctOptionId = "b",
-                        explanation = "Le pourboire ne se pratique pas au Japon : un service attentif est naturellement inclus."
-                    )
-                )
+            QelyaQuizEngine.buildQuizData(
+                category = category,
+                questionCount = if (category != null) 4 else 5,
+                shuffle = shuffle
+            )
+        }
+
+        val categoryChips = QuizCategory.entries.map { cat ->
+            ActionChipItem(
+                id = "qcat_${cat.id}",
+                label = "${cat.emoji} ${cat.label}",
+                intentCommand = "quiz ${cat.label}",
+                tone = if (cat == category) SemanticTone.FINANCE else SemanticTone.ACTION
             )
         }
 
@@ -2121,13 +2569,40 @@ class LocalLiquidCoreBridge : LiquidCoreBridge {
             cardId = cardId,
             title = quiz.topic,
             subtitle = if (guided) "Assistant de choix guidé" else "Quiz interactif · ${quiz.questions.size} questions",
-            sourceLabel = "Découverte",
+            sourceLabel = "Qelya · Quiz",
             tone = SemanticTone.ACTION,
-            nodes = listOf(PrimitiveNode.QuizCard("quiz_main", quiz)),
+            nodes = listOf(
+                PrimitiveNode.QuizCard("quiz_main", quiz),
+                PrimitiveNode.ActionChipRow("quiz_cats", categoryChips)
+            ),
             latencyMs = 13,
-            suggestedVoiceMutations = listOf("Guide complet Tokyo", "Convertir 500 € en yens")
+            suggestedVoiceMutations = listOf("Quiz Tech & IA", "Quiz Finance", "Quiz Sciences")
         )
     }
+
+    private fun buildLiveKnowledgeCard(
+        cardId: Long,
+        knowledge: KnowledgeCardData,
+        latencyMs: Int
+    ): EphemeralCard = EphemeralCard(
+        cardId = cardId,
+        title = knowledge.entityTitle,
+        subtitle = knowledge.subtitle,
+        sourceLabel = knowledge.sourceBadge,
+        tone = SemanticTone.ACTION,
+        nodes = listOf(
+            PrimitiveNode.KnowledgeCard("know_live", knowledge),
+            PrimitiveNode.ActionChipRow(
+                "know_live_chips",
+                listOf(
+                    ActionChipItem("kl_quiz", "Lancer un quiz", "quiz culture g", SemanticTone.ACTION),
+                    ActionChipItem("kl_wx", "Météo Paris", "météo paris", SemanticTone.FINANCE)
+                )
+            )
+        ),
+        latencyMs = latencyMs,
+        suggestedVoiceMutations = listOf("Qui est Marie Curie ?", "C'est quoi la photosynthèse ?")
+    )
 
     private fun buildKnowledgeCard(cardId: Long, topic: String): EphemeralCard {
         val knowledge = when (topic) {

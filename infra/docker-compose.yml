@@ -1,20 +1,20 @@
 # =============================================================================
-# Liquid Cards OS — Production-Parity Local Stack
-# PostgreSQL 16 (auto-migrated) + Redis 7 + Dual-Stack liquid-gateway
+# Qelya v0.5.0 — Production-Parity Local Stack
+# PostgreSQL 16 (auto-migrated) + Redis 7 + Dual-Stack Qelya Edge Gateway
 # Usage: docker compose -f infra/docker-compose.yml up --build
 # =============================================================================
 
-name: liquid-cards-os
+name: qelya
 
 services:
   postgres:
     image: postgres:16-alpine
-    container_name: liquid-postgres
+    container_name: qelya-postgres
     restart: unless-stopped
     environment:
-      POSTGRES_USER: ${POSTGRES_USER:-liquid}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-liquid_dev_secret_change_me}
-      POSTGRES_DB: ${POSTGRES_DB:-liquid_os}
+      POSTGRES_USER: ${POSTGRES_USER:-qelya}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-qelya_dev_secret_change_me}
+      POSTGRES_DB: ${POSTGRES_DB:-qelya_os}
       PGDATA: /var/lib/postgresql/data/pgdata
     command:
       - "postgres"
@@ -31,20 +31,20 @@ services:
     ports:
       - "${POSTGRES_PORT:-5432}:5432"
     volumes:
-      - liquid_pg_data:/var/lib/postgresql/data
+      - qelya_pg_data:/var/lib/postgresql/data
       - ./migrations:/docker-entrypoint-initdb.d:ro
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-liquid} -d ${POSTGRES_DB:-liquid_os}"]
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-qelya} -d ${POSTGRES_DB:-qelya_os}"]
       interval: 5s
       timeout: 3s
       retries: 15
       start_period: 5s
     networks:
-      - liquid-mesh
+      - qelya-mesh
 
   redis:
     image: redis:7-alpine
-    container_name: liquid-redis
+    container_name: qelya-redis
     restart: unless-stopped
     command:
       - "redis-server"
@@ -57,22 +57,27 @@ services:
     ports:
       - "${REDIS_PORT:-6379}:6379"
     volumes:
-      - liquid_redis_data:/data
+      - qelya_redis_data:/data
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
       timeout: 3s
       retries: 10
     networks:
-      - liquid-mesh
+      - qelya-mesh
 
-  liquid-gateway:
+  qelya-gateway:
     build:
       context: ..
       dockerfile: infra/Dockerfile
-    image: liquid-cards-os/liquid-gateway:latest
-    container_name: liquid-gateway
+    image: ghcr.io/hakille/qelya-gateway:0.5.0
+    container_name: qelya-gateway
     restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,noexec,nosuid
+    security_opt:
+      - no-new-privileges:true
     depends_on:
       postgres:
         condition: service_healthy
@@ -84,13 +89,19 @@ services:
       LIQUID_QUIC_PORT: 8443
       LIQUID_STATIC_DIR: /app/static
       LIQUID_DATA_REGION: ${LIQUID_DATA_REGION:-eu-west-paris}
-      DATABASE_URL: postgres://${POSTGRES_USER:-liquid}:${POSTGRES_PASSWORD:-liquid_dev_secret_change_me}@postgres:5432/${POSTGRES_DB:-liquid_os}?sslmode=prefer
+      DATABASE_URL: postgres://${POSTGRES_USER:-qelya}:${POSTGRES_PASSWORD:-qelya_dev_secret_change_me}@postgres:5432/${POSTGRES_DB:-qelya_os}?sslmode=prefer
       REDIS_URL: redis://redis:6379/0
-      LIQUID_JWT_SECRET: ${LIQUID_JWT_SECRET:-liquid-os-local-dev-jwt-secret-min-32-bytes-change-in-prod}
+      LIQUID_JWT_SECRET: ${LIQUID_JWT_SECRET:-qelya-local-dev-jwt-secret-min-32-bytes-change-in-prod}
       RUST_LOG: ${RUST_LOG:-liquid_gateway=info,tower_http=info}
     ports:
       - "${LIQUID_HTTP_PORT:-8080}:8080/tcp"
       - "${LIQUID_QUIC_PORT:-8443}:8443/udp"
+    labels:
+      org.opencontainers.image.title: "Qelya Edge Gateway"
+      org.opencontainers.image.version: "0.5.0"
+      prometheus.io/scrape: "true"
+      prometheus.io/port: "8080"
+      prometheus.io/path: "/api/v1/metrics"
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/api/v1/health"]
       interval: 10s
@@ -98,12 +109,12 @@ services:
       retries: 6
       start_period: 10s
     networks:
-      - liquid-mesh
+      - qelya-mesh
 
 volumes:
-  liquid_pg_data:
-  liquid_redis_data:
+  qelya_pg_data:
+  qelya_redis_data:
 
 networks:
-  liquid-mesh:
+  qelya-mesh:
     driver: bridge

@@ -1,10 +1,13 @@
 import React, { useMemo } from 'react';
 import {
   ArrowRight,
+  Bookmark,
   Calculator,
   CloudSun,
+  Command,
   Compass,
   History,
+  Pin,
   ScanEye,
   Sliders,
   Sparkles,
@@ -15,6 +18,7 @@ import type { RecentCardSummary } from '../omni/OmniInputBar';
 
 export interface PanoramicAmbientCanvasProps {
   recentCards: RecentCardSummary[];
+  pinnedCards?: RecentCardSummary[];
   routines: ProactiveRoutineDto[];
   clockLabel: string;
   locationLabel: string;
@@ -22,6 +26,8 @@ export interface PanoramicAmbientCanvasProps {
   onRunIntent: (command: string) => void;
   onOpenVision: () => void;
   onOpenRoutines: () => void;
+  onOpenCommandPalette?: () => void;
+  onOpenHistory?: () => void;
 }
 
 interface VisualStarterAction {
@@ -46,12 +52,12 @@ const VISUAL_STARTER_ACTIONS: VisualStarterAction[] = [
   },
   {
     id: 'starter-credit',
-    title: 'Simulateur de crédit',
-    subtitle: 'Mensualité, intérêts & curseurs temps réel',
+    title: 'Calcul & Devises FX',
+    subtitle: 'EUR / USD / GBP / CHF / JPY / XOF & crédit',
     accent: 'emerald',
     icon: <Calculator size={19} />,
     action: 'intent',
-    command: 'crédit 250000 sur 20 ans à 3.5%',
+    command: '100 eur en usd',
   },
   {
     id: 'starter-champs',
@@ -75,12 +81,13 @@ const VISUAL_STARTER_ACTIONS: VisualStarterAction[] = [
 const QUICK_EMPTY_CHIPS: Array<{ label: string; command: string }> = [
   { label: 'Ma journée', command: 'ma journée' },
   { label: 'Quiz Culture', command: 'quiz culture' },
+  { label: 'Crédit 250k', command: 'crédit 250000 sur 20 ans à 3.5%' },
   { label: 'Split 48 3', command: 'split 48 3' },
-  { label: 'Mes emails', command: 'mes emails' },
 ];
 
 export const PanoramicAmbientCanvas: React.FC<PanoramicAmbientCanvasProps> = ({
   recentCards,
+  pinnedCards = [],
   routines,
   clockLabel,
   locationLabel,
@@ -88,6 +95,8 @@ export const PanoramicAmbientCanvas: React.FC<PanoramicAmbientCanvasProps> = ({
   onRunIntent,
   onOpenVision,
   onOpenRoutines,
+  onOpenCommandPalette,
+  onOpenHistory,
 }) => {
   const activeRoutines = useMemo(
     () => routines.filter((r) => r.enabled),
@@ -109,15 +118,69 @@ export const PanoramicAmbientCanvas: React.FC<PanoramicAmbientCanvasProps> = ({
           </p>
         </div>
 
-        <div className="panoramic-canvas__meta-pill tabular-nums">
-          <span>{locationLabel}</span>
-          <span aria-hidden="true">·</span>
-          <span>{clockLabel}</span>
+        <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 6 }}>
+          <div className="panoramic-canvas__meta-pill tabular-nums">
+            <span>{locationLabel}</span>
+            <span aria-hidden="true">·</span>
+            <span>{clockLabel}</span>
+          </div>
+          {onOpenCommandPalette && (
+            <button
+              type="button"
+              className="panoramic-cmdk-btn"
+              onClick={() => {
+                tactileFeedback.playTap('light');
+                onOpenCommandPalette();
+              }}
+            >
+              <Command size={11} />
+              <span>Palette rapide</span>
+              <kbd>⌘K</kbd>
+            </button>
+          )}
         </div>
       </header>
 
       {/* Scrollable Center Body */}
       <div className="panoramic-canvas__body">
+        {/* 0. Cartes Épinglées (Favorites) */}
+        {pinnedCards.length > 0 && (
+          <section className="panoramic-section" aria-label="Cartes épinglées">
+            <div className="panoramic-section__head">
+              <span className="panoramic-section__label">
+                <Bookmark size={12} aria-hidden="true" />
+                <span>Cartes épinglées</span>
+              </span>
+              {onOpenHistory && (
+                <button
+                  type="button"
+                  className="panoramic-link-btn"
+                  onClick={onOpenHistory}
+                >
+                  Gérer ({pinnedCards.length})
+                </button>
+              )}
+            </div>
+            <div className="panoramic-recent-chips" role="list">
+              {pinnedCards.slice(0, 6).map((entry) => (
+                <button
+                  key={`panoramic-pin-${entry.card.card_id}`}
+                  type="button"
+                  role="listitem"
+                  className="panoramic-recent-chip panoramic-recent-chip--pinned"
+                  onClick={() => {
+                    tactileFeedback.playTap('light');
+                    onOpenRecentCard(entry);
+                  }}
+                >
+                  <Pin size={11} color="#FBBF24" aria-hidden="true" />
+                  <span className="panoramic-recent-title">{entry.card.title}</span>
+                </button>
+              ))}
+            </div>
+          </section>
+        )}
+
         {/* 1. Cartes Récentes */}
         <section className="panoramic-section" aria-label="Cartes récentes">
           <div className="panoramic-section__head">
@@ -182,7 +245,7 @@ export const PanoramicAmbientCanvas: React.FC<PanoramicAmbientCanvasProps> = ({
           )}
         </section>
 
-        {/* 2. Actions Rapides Visuelles (4 tactile starter cards) */}
+        {/* 2. Actions Rapides Visuelles */}
         <section className="panoramic-section" aria-label="Actions rapides visuelles">
           <div className="panoramic-section__head">
             <span className="panoramic-section__label">
@@ -225,7 +288,7 @@ export const PanoramicAmbientCanvas: React.FC<PanoramicAmbientCanvasProps> = ({
         </section>
       </div>
 
-      {/* 3. Routines Proactives actives (compact live status pill + 1-tap shortcut) */}
+      {/* 3. Routines Proactives actives */}
       <footer className="panoramic-routines-bar" id="panoramic-routines-status">
         <div className="panoramic-routines-bar__left">
           <div className="panoramic-routines-bar__headline">

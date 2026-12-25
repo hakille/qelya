@@ -1,5 +1,6 @@
 import React, { useMemo, useRef, useState } from 'react';
-import { Mic, Sparkles, X } from 'lucide-react';
+import { Check, Mic, Pin, Share2, Sparkles, X } from 'lucide-react';
+import { tactileFeedback } from '../../lib/haptics';
 import { normalizeTone, type CardSchema } from '../../lib/types';
 import { PrimitiveRenderer, type PrimitiveActionHandlers } from '../primitives/PrimitiveRenderer';
 
@@ -10,8 +11,11 @@ interface EphemeralCardOverlayProps {
   streaming?: boolean;
   mutating?: boolean;
   embedded?: boolean;
+  isPinned?: boolean;
   handlers: PrimitiveActionHandlers;
   onResolvePermission?: PrimitiveActionHandlers['onResolvePermission'];
+  onTogglePin?: (card: CardSchema, tier: string, latencyMs: number) => void;
+  onShareCard?: () => Promise<{ share_id: string; share_url: string } | null>;
   onMutateVoice: (voiceCommand: string) => Promise<void>;
   onDissolve: () => void;
 }
@@ -89,11 +93,15 @@ function getContextualAdjustmentPills(card: CardSchema): string[] {
 export const EphemeralCardOverlay: React.FC<EphemeralCardOverlayProps> = ({
   card,
   tier,
+  latencyMs,
   streaming = false,
   mutating = false,
   embedded = false,
+  isPinned = false,
   handlers,
   onResolvePermission,
+  onTogglePin,
+  onShareCard,
   onMutateVoice,
   onDissolve,
 }) => {
@@ -102,6 +110,7 @@ export const EphemeralCardOverlay: React.FC<EphemeralCardOverlayProps> = ({
   const [dissolving, setDissolving] = useState(false);
   const [listening, setListening] = useState(false);
   const [voiceTranscript, setVoiceTranscript] = useState<string | null>(null);
+  const [shareCopied, setShareCopied] = useState(false);
 
   const startXRef = useRef<number | null>(null);
   const recognitionRef = useRef<BrowserSpeechRecognition | null>(null);
@@ -145,6 +154,15 @@ export const EphemeralCardOverlay: React.FC<EphemeralCardOverlayProps> = ({
     }
     startXRef.current = null;
     setDragging(false);
+  };
+
+  const handleShareClick = async () => {
+    const fn = onShareCard ?? handlers.onShareCard;
+    if (!fn) return;
+    tactileFeedback.playSuccessPop();
+    await fn();
+    setShareCopied(true);
+    window.setTimeout(() => setShareCopied(false), 1800);
   };
 
   const startVoiceHold = () => {
@@ -213,7 +231,7 @@ export const EphemeralCardOverlay: React.FC<EphemeralCardOverlayProps> = ({
             : undefined
         }
       >
-        {/* Clean Consumer Header & Swipe-Left Dissolve Handle */}
+        {/* Clean Consumer Header: Origin Badge + Pin + Share + Dissolve */}
         <div
           className="ephemeral-handle-bar"
           onPointerDown={handleHeaderPointerDown}
@@ -228,16 +246,50 @@ export const EphemeralCardOverlay: React.FC<EphemeralCardOverlayProps> = ({
             </span>
           </div>
 
-          <button
-            type="button"
-            id="btn-dissolve-ephemeral"
-            className="ephemeral-dissolve-btn"
-            onClick={triggerDissolve}
-            aria-label="Fermer la carte"
-          >
-            <span>Fermer</span>
-            <X size={13} />
-          </button>
+          <div className="ephemeral-header-actions">
+            {onTogglePin && !streaming && (
+              <button
+                type="button"
+                id="btn-pin-ephemeral"
+                className={`ephemeral-action-btn ${isPinned ? 'is-pinned' : ''}`}
+                onClick={() => {
+                  tactileFeedback.playTap('medium');
+                  onTogglePin(card, tier, latencyMs);
+                }}
+                title={isPinned ? 'Retirer des favoris' : 'Épingler cette carte'}
+                aria-label={isPinned ? 'Retirer des favoris' : 'Épingler cette carte'}
+                aria-pressed={isPinned}
+              >
+                <Pin size={12} />
+                <span>{isPinned ? 'Épinglée' : 'Épingler'}</span>
+              </button>
+            )}
+
+            {(onShareCard || handlers.onShareCard) && !streaming && (
+              <button
+                type="button"
+                id="btn-share-ephemeral"
+                className={`ephemeral-action-btn ${shareCopied ? 'is-copied' : ''}`}
+                onClick={() => void handleShareClick()}
+                title="Copier le lien de partage"
+                aria-label="Partager cette carte"
+              >
+                {shareCopied ? <Check size={12} /> : <Share2 size={12} />}
+                <span>{shareCopied ? 'Copié' : 'Partager'}</span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              id="btn-dissolve-ephemeral"
+              className="ephemeral-dissolve-btn"
+              onClick={triggerDissolve}
+              aria-label="Fermer la carte"
+            >
+              <span>Fermer</span>
+              <X size={13} />
+            </button>
+          </div>
         </div>
 
         <header className="ephemeral-header">

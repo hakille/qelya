@@ -1,5 +1,5 @@
 # =============================================================================
-# Liquid Cards OS — Global Multi-Region Infrastructure Blueprint (Terraform)
+# Qelya v0.5.0 — Global Multi-Region Infrastructure Blueprint (Terraform)
 # Active-Active Regional Cells + Managed PostgreSQL 16 (Data Residency) +
 # Global Anycast QUIC HTTP/3 & TCP Load Balancer
 # =============================================================================
@@ -25,7 +25,7 @@ variable "environment" {
 }
 
 variable "regions" {
-  description = "Active-active cloud regions hosting isolated Liquid Cards OS data-residency cells."
+  description = "Active-active cloud regions hosting isolated Qelya data-residency cells."
   type        = list(string)
   default     = ["eu-west-3", "us-east-1", "ap-northeast-1", "af-south-1"]
 }
@@ -45,17 +45,17 @@ variable "postgres_instance_class" {
 variable "db_master_username" {
   description = "PostgreSQL cluster master username (rotated via Secrets Manager)."
   type        = string
-  default     = "liquid_admin"
+  default     = "qelya_admin"
 }
 
 variable "gateway_min_replicas" {
-  description = "Minimum liquid-gateway pods per regional cell."
+  description = "Minimum qelya-gateway pods per regional cell."
   type        = number
   default     = 3
 }
 
 variable "gateway_max_replicas" {
-  description = "Maximum liquid-gateway pods per regional cell (HPA ceiling)."
+  description = "Maximum qelya-gateway pods per regional cell (HPA ceiling)."
   type        = number
   default     = 50
 }
@@ -101,7 +101,8 @@ locals {
   }
 
   common_tags = {
-    Project     = "liquid-cards-os"
+    Project     = "qelya"
+    Version     = "0.5.0"
     Environment = var.environment
     ManagedBy   = "terraform"
   }
@@ -135,27 +136,27 @@ provider "aws" {
 }
 
 # -----------------------------------------------------------------------------
-# Primary Sovereign Cell Example: eu-west-paris (PostgreSQL 16 + KMS + Proxy)
+# Primary Sovereign Cell Blueprint: PostgreSQL 16 + KMS + RLS Isolation
 # In production, each region in var.regions instantiates this cell module
 # with its regional provider alias so PII never crosses jurisdictional borders.
 # -----------------------------------------------------------------------------
 resource "aws_kms_key" "cell_data_key" {
   for_each                = local.active_cells
-  description             = "Liquid Cards OS KMS key for cell ${each.value.data_region} (${each.value.compliance})"
+  description             = "Qelya v0.5.0 KMS key for cell ${each.value.data_region} (${each.value.compliance})"
   deletion_window_in_days = 30
   enable_key_rotation     = true
 
   tags = merge(local.common_tags, {
-    DataRegion = each.value.data_region
-    Compliance = each.value.compliance
+    DataRegion  = each.value.data_region
+    Compliance  = each.value.compliance
     CloudRegion = each.key
   })
 }
 
-resource "aws_db_parameter_group" "postgres16_liquid" {
-  name        = "liquid-os-pg16-${var.environment}"
+resource "aws_db_parameter_group" "postgres16_qelya" {
+  name        = "qelya-pg16-${var.environment}"
   family      = "postgres16"
-  description = "Liquid Cards OS PostgreSQL 16 parameters (RLS, SCRAM-SHA-256, strict SSL)"
+  description = "Qelya v0.5.0 PostgreSQL 16 parameters (RLS, SCRAM-SHA-256, strict SSL)"
 
   parameter {
     name  = "rds.force_ssl"
@@ -178,11 +179,11 @@ resource "aws_db_parameter_group" "postgres16_liquid" {
 resource "aws_rds_cluster" "regional_postgres" {
   for_each = local.active_cells
 
-  cluster_identifier              = "liquid-pg16-${replace(each.value.data_region, "_", "-")}-${var.environment}"
+  cluster_identifier              = "qelya-pg16-${replace(each.value.data_region, "_", "-")}-${var.environment}"
   engine                          = "aurora-postgresql"
   engine_mode                     = "provisioned"
   engine_version                  = var.postgres_engine_version
-  database_name                   = "liquid_os"
+  database_name                   = "qelya_os"
   master_username                 = var.db_master_username
   manage_master_user_password     = true
   storage_encrypted               = true
@@ -202,12 +203,12 @@ resource "aws_rds_cluster" "regional_postgres" {
 resource "aws_rds_cluster_instance" "regional_postgres_nodes" {
   for_each = local.active_cells
 
-  identifier                 = "liquid-pg16-${replace(each.value.data_region, "_", "-")}-primary"
+  identifier                 = "qelya-pg16-${replace(each.value.data_region, "_", "-")}-primary"
   cluster_identifier         = aws_rds_cluster.regional_postgres[each.key].id
   instance_class             = var.postgres_instance_class
   engine                     = aws_rds_cluster.regional_postgres[each.key].engine
   engine_version             = aws_rds_cluster.regional_postgres[each.key].engine_version
-  db_parameter_group_name    = aws_db_parameter_group.postgres16_liquid.name
+  db_parameter_group_name    = aws_db_parameter_group.postgres16_qelya.name
   publicly_accessible        = false
   auto_minor_version_upgrade = true
 
@@ -220,8 +221,8 @@ resource "aws_rds_cluster_instance" "regional_postgres_nodes" {
 # -----------------------------------------------------------------------------
 # Global Anycast Edge Load Balancer (QUIC HTTP/3 UDP :443 + HTTPS/WSS TCP :443)
 # -----------------------------------------------------------------------------
-resource "aws_globalaccelerator_accelerator" "liquid_anycast" {
-  name            = "liquid-cards-os-anycast-${var.environment}"
+resource "aws_globalaccelerator_accelerator" "qelya_anycast" {
+  name            = "qelya-anycast-${var.environment}"
   ip_address_type = "DUAL_STACK"
   enabled         = true
 
@@ -231,7 +232,7 @@ resource "aws_globalaccelerator_accelerator" "liquid_anycast" {
 }
 
 resource "aws_globalaccelerator_listener" "quic_http3_udp" {
-  accelerator_arn = aws_globalaccelerator_accelerator.liquid_anycast.id
+  accelerator_arn = aws_globalaccelerator_accelerator.qelya_anycast.id
   client_affinity = "SOURCE_IP"
   protocol        = "UDP"
 
@@ -242,7 +243,7 @@ resource "aws_globalaccelerator_listener" "quic_http3_udp" {
 }
 
 resource "aws_globalaccelerator_listener" "https_ws_tcp" {
-  accelerator_arn = aws_globalaccelerator_accelerator.liquid_anycast.id
+  accelerator_arn = aws_globalaccelerator_accelerator.qelya_anycast.id
   client_affinity = "NONE"
   protocol        = "TCP"
 
@@ -283,12 +284,12 @@ resource "aws_globalaccelerator_endpoint_group" "regional_https_endpoints" {
 # -----------------------------------------------------------------------------
 output "anycast_dns_name" {
   description = "Global Anycast DNS endpoint serving QUIC/HTTP3 (UDP 443) and HTTPS/WS (TCP 443)."
-  value       = aws_globalaccelerator_accelerator.liquid_anycast.dns_name
+  value       = aws_globalaccelerator_accelerator.qelya_anycast.dns_name
 }
 
 output "anycast_ip_sets" {
-  description = "Global static Anycast IPv4/IPv6 addresses for liquid-gateway edge routing."
-  value       = aws_globalaccelerator_accelerator.liquid_anycast.ip_sets
+  description = "Global static Anycast IPv4/IPv6 addresses for Qelya edge routing."
+  value       = aws_globalaccelerator_accelerator.qelya_anycast.ip_sets
 }
 
 output "regional_cells" {

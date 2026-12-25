@@ -35,7 +35,25 @@ pub async fn ws_lcbp_handler(
     ws.on_upgrade(move |socket| handle_ws_connection(socket, state))
 }
 
+struct WsConnectionGuard {
+    state: Arc<AppState>,
+}
+
+impl WsConnectionGuard {
+    fn new(state: Arc<AppState>) -> Self {
+        state.ws_connected();
+        Self { state }
+    }
+}
+
+impl Drop for WsConnectionGuard {
+    fn drop(&mut self) {
+        self.state.ws_disconnected();
+    }
+}
+
 async fn handle_ws_connection(socket: WebSocket, state: Arc<AppState>) {
+    let _ws_guard = WsConnectionGuard::new(Arc::clone(&state));
     let (mut sender, mut receiver) = socket.split();
 
     // Send initial Master Deck LivingTimeline LCBP v0.1 binary frame on connect

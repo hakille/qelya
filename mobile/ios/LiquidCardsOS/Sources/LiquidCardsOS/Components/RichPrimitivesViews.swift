@@ -345,13 +345,16 @@ public struct CalculatorCardView: View {
         } else if mode == "currency" {
             let amount = sliderValues["amount"] ?? data.sliders.first?.value ?? 250
             let rate = sliderValues["rate"] ?? (data.sliders.count > 1 ? data.sliders[1].value : 162.4)
-            let converted = Int64(round(amount * rate))
-            let yenDisplay = LiquidCurrency.format(minor: converted, currency: "JPY")
-            let eurDisplay = LiquidCurrency.format(minor: Int64(round(amount * 100)), currency: "EUR")
+            let baseCode = data.sliders.first?.unit ?? "EUR"
+            let targetCode = data.unit ?? "JPY"
+            let converted = amount * rate
+            let targetDisplay = QelyaCalculatorEngine.formatCurrencyAmount(converted, code: targetCode)
+            let baseDisplay = QelyaCalculatorEngine.formatCurrencyAmount(amount, code: baseCode)
+            let rateFormatted = rate >= 50 ? String(format: "%.2f", rate) : String(format: "%.4f", rate)
             return (
-                headline: yenDisplay,
-                secondary: "\(eurDisplay) au taux de \(String(format: "%.1f", rate)) ¥/€",
-                copyValue: yenDisplay
+                headline: targetDisplay,
+                secondary: "\(baseDisplay) au taux de \(rateFormatted) \(targetCode)/\(baseCode)",
+                copyValue: targetDisplay
             )
         } else if mode == "vat" {
             let ht = sliderValues["ht"] ?? data.sliders.first?.value ?? 1200
@@ -482,6 +485,9 @@ public struct CalculatorCardView: View {
         if step >= 1 {
             return "\(Int(round(val))) \(unit)"
         }
+        if step < 0.05 {
+            return String(format: "%.3f %@", val, unit)
+        }
         return String(format: "%.1f %@", val, unit)
     }
 }
@@ -490,12 +496,21 @@ public struct CalculatorCardView: View {
 
 public struct QuizCardView: View {
     public let data: QuizCardData
+    public let currentStreak: Int
+    public let onCompleted: ((Int, Int) -> Void)?
+
     @State private var currentIndex: Int = 0
     @State private var selectedByQuestion: [String: String] = [:]
     @State private var finished: Bool = false
 
-    public init(data: QuizCardData) {
+    public init(
+        data: QuizCardData,
+        currentStreak: Int = 0,
+        onCompleted: ((Int, Int) -> Void)? = nil
+    ) {
         self.data = data
+        self.currentStreak = currentStreak
+        self.onCompleted = onCompleted
     }
 
     private var isGuidedChoice: Bool {
@@ -525,6 +540,18 @@ public struct QuizCardView: View {
                         .foregroundStyle(LiquidTokens.Colors.textPrimary)
                 }
                 Spacer()
+                if !isGuidedChoice && currentStreak > 0 {
+                    HStack(spacing: 4) {
+                        Image(systemName: "flame.fill")
+                            .font(.system(size: 10, weight: .bold))
+                        Text("\(currentStreak)")
+                            .font(LiquidTokens.Typography.monoLabel)
+                    }
+                    .foregroundStyle(LiquidTokens.Colors.accentAlert)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(Capsule().fill(LiquidTokens.Colors.accentAlert.opacity(0.16)))
+                }
                 if !finished {
                     Text("\(currentIndex + 1)/\(totalQuestions)")
                         .font(LiquidTokens.Typography.monoLabel)
@@ -655,6 +682,9 @@ public struct QuizCardView: View {
                                 currentIndex += 1
                             } else {
                                 finished = true
+                                if !isGuidedChoice {
+                                    onCompleted?(correctCount, totalQuestions)
+                                }
                             }
                         }
                     } label: {

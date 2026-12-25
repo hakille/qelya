@@ -158,21 +158,35 @@ pub fn builtin_servers() -> Vec<McpServerInfo> {
             connected: true,
             builtin: true,
             scopes: vec!["knowledge.search".into()],
-            tools: vec![McpToolSpec {
-                name: "lookup_entity".into(),
-                description:
-                    "Synthétise une fiche structurée avec faits clés, tableau comparatif et sources."
-                        .into(),
-                access: McpToolAccess::Read,
-                required_scope: "knowledge.search".into(),
-                input_schema: json!({
-                    "type": "object",
-                    "required": ["query"],
-                    "properties": {
-                        "query": { "type": "string" }
-                    }
-                }),
-            }],
+            tools: vec![
+                McpToolSpec {
+                    name: "lookup_entity".into(),
+                    description:
+                        "Synthétise une fiche structurée avec faits clés, tableau comparatif et sources."
+                            .into(),
+                    access: McpToolAccess::Read,
+                    required_scope: "knowledge.search".into(),
+                    input_schema: json!({
+                        "type": "object",
+                        "required": ["query"],
+                        "properties": {
+                            "query": { "type": "string" }
+                        }
+                    }),
+                },
+                McpToolSpec {
+                    name: "get_fx_rates".into(),
+                    description:
+                        "Récupère les taux de change BCE en direct (EUR, USD, GBP, CHF, JPY, XOF, CAD) avec repli hors-ligne."
+                            .into(),
+                    access: McpToolAccess::Read,
+                    required_scope: "knowledge.search".into(),
+                    input_schema: json!({
+                        "type": "object",
+                        "properties": {}
+                    }),
+                },
+            ],
             resources: vec![McpResourceSpec {
                 uri: "wiki://fr/featured".into(),
                 name: "Base encyclopédique".into(),
@@ -325,6 +339,20 @@ pub fn execute_builtin_tool(
                     reason: "le paramètre 'query' est requis".into(),
                 })?;
             Ok((knowledge_lookup_entity(query), "Encyclopédie & Savoir"))
+        }
+        (SERVER_KNOWLEDGE_WIKI, "get_fx_rates") => {
+            let snap = crate::live::get_fx_rates();
+            Ok((
+                json!({
+                    "kind": "fx_rates",
+                    "base": snap.base,
+                    "source": snap.source,
+                    "live": snap.live,
+                    "updated_at": snap.updated_at,
+                    "rates": snap.rates,
+                }),
+                "BCE / Frankfurter FX",
+            ))
         }
         (SERVER_TRAVEL_FLIGHTS, "get_flight_status") => {
             let code = arguments
@@ -524,6 +552,9 @@ fn normalize_query(input: &str) -> String {
 }
 
 fn weather_get_forecast(raw_city: &str) -> Value {
+    if let Some(live_forecast) = crate::live::fetch_live_weather_open_meteo(raw_city) {
+        return live_forecast;
+    }
     let norm = normalize_query(raw_city);
     if norm.contains("paris") {
         return json!({
@@ -1474,6 +1505,10 @@ fn synthesize_dynamic_knowledge(raw_query: &str, norm: &str) -> Value {
                 "highlight_row": 0
             }
         });
+    }
+
+    if let Some(live_wiki) = crate::live::fetch_live_wikipedia_fr(&cleaned) {
+        return live_wiki;
     }
 
     let (category_badge, angle_heading, angle_body) = if norm.starts_with("qui est")

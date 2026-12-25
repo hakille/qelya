@@ -29,12 +29,15 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.DirectionsWalk
+import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.DirectionsWalk
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.RadioButtonUnchecked
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Verified
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.HorizontalDivider
@@ -84,6 +87,7 @@ import os.liquidcards.core.PermissionDecision
 import os.liquidcards.core.PriceComparatorData
 import os.liquidcards.core.PrimitiveNode
 import os.liquidcards.core.ProgressSkeletonData
+import os.liquidcards.core.QuizCategory
 import os.liquidcards.core.SpatialMiniMapData
 import os.liquidcards.core.SplitAllocatorData
 import os.liquidcards.core.TimeSlotPickerData
@@ -105,7 +109,13 @@ import kotlin.math.roundToInt
 @Composable
 fun EphemeralCardStack(
     card: EphemeralCard?,
+    isPinned: Boolean = false,
+    quizBestScore: Int = 0,
     onDismiss: () -> Unit,
+    onTogglePin: ((EphemeralCard) -> Unit)? = null,
+    exportShareBody: ((EphemeralCard) -> String)? = null,
+    onSelectQuizCategory: ((QuizCategory) -> Unit)? = null,
+    onQuizCompleted: ((score: Int, total: Int, bestStreakInRun: Int) -> Unit)? = null,
     onSelectOption: (cardId: Long, nodeId: String, optionId: String) -> Unit,
     onSelectTimeSlot: (cardId: Long, nodeId: String, slotId: String) -> Unit,
     onAdjustSplit: (cardId: Long, nodeId: String, participantId: String, newShareMinor: Long) -> Unit,
@@ -138,7 +148,6 @@ fun EphemeralCardStack(
     fun startDirectVoiceMutation() {
         val sr = speechRecognizer
         if (sr == null) {
-            // Clean fallback when running without Google Speech Services
             val defaultChip = card.suggestedVoiceMutations.firstOrNull() ?: "Partager équitablement"
             onVoiceMutate(defaultChip)
             return
@@ -205,7 +214,7 @@ fun EphemeralCardStack(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(start = 14.dp, end = 14.dp, top = 14.dp, bottom = 86.dp)
+                .padding(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 84.dp)
                 .offset { IntOffset(animatedOffsetX.roundToInt(), 0) }
                 .alpha(cardAlpha)
                 .clip(cardShape)
@@ -236,9 +245,9 @@ fun EphemeralCardStack(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 16.dp),
+                    .padding(horizontal = 18.dp, vertical = 15.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                horizontalArrangement = Arrangement.spacedBy(7.dp)
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Row(
@@ -271,10 +280,61 @@ fun EphemeralCardStack(
                     }
                 }
 
+                // Pin / Favorite Toggle
+                if (onTogglePin != null) {
+                    Box(
+                        modifier = Modifier
+                            .size(32.dp)
+                            .clip(CircleShape)
+                            .background(
+                                if (isPinned) LiquidTokens.Colors.PillarArgent.copy(alpha = 0.18f)
+                                else LiquidTokens.Colors.CardSurfaceElevated
+                            )
+                            .border(
+                                1.dp,
+                                if (isPinned) LiquidTokens.Colors.PillarArgent else LiquidTokens.Colors.CardBorder,
+                                CircleShape
+                            )
+                            .clickable { onTogglePin(card) },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = if (isPinned) Icons.Filled.Bookmark else Icons.Filled.BookmarkBorder,
+                            contentDescription = if (isPinned) "Désépingler" else "Épingler",
+                            tint = if (isPinned) LiquidTokens.Colors.PillarArgent else LiquidTokens.Colors.TextSecondary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
+
+                // Native Android Share Button
+                Box(
+                    modifier = Modifier
+                        .size(32.dp)
+                        .clip(CircleShape)
+                        .background(LiquidTokens.Colors.CardSurfaceElevated)
+                        .border(1.dp, LiquidTokens.Colors.CardBorder, CircleShape)
+                        .clickable {
+                            shareQelyaText(
+                                context = context,
+                                title = card.title,
+                                body = exportShareBody?.invoke(card) ?: card.subtitle.ifBlank { card.sourceLabel }
+                            )
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Share,
+                        contentDescription = "Partager",
+                        tint = LiquidTokens.Colors.TextPrimary,
+                        modifier = Modifier.size(15.dp)
+                    )
+                }
+
                 // Direct Voice Mutation Trigger on Card
                 Box(
                     modifier = Modifier
-                        .size(34.dp)
+                        .size(32.dp)
                         .clip(CircleShape)
                         .background(if (isListeningSpeech) LiquidTokens.Colors.AccentAction else LiquidTokens.Colors.CardSurfaceElevated)
                         .border(
@@ -297,13 +357,13 @@ fun EphemeralCardStack(
                         imageVector = if (isListeningSpeech) Icons.Filled.GraphicEq else Icons.Filled.Mic,
                         contentDescription = "Ajuster à la voix",
                         tint = if (isListeningSpeech) LiquidTokens.Colors.CanvasBackground else LiquidTokens.Colors.AccentAction,
-                        modifier = Modifier.size(17.dp)
+                        modifier = Modifier.size(16.dp)
                     )
                 }
 
                 Box(
                     modifier = Modifier
-                        .size(34.dp)
+                        .size(32.dp)
                         .clip(CircleShape)
                         .background(LiquidTokens.Colors.SurfaceInset)
                         .border(1.dp, LiquidTokens.Colors.CardBorder, CircleShape)
@@ -314,7 +374,7 @@ fun EphemeralCardStack(
                         Icons.Filled.Close,
                         contentDescription = "Fermer la carte",
                         tint = LiquidTokens.Colors.TextSecondary,
-                        modifier = Modifier.size(16.dp)
+                        modifier = Modifier.size(15.dp)
                     )
                 }
             }
@@ -327,7 +387,7 @@ fun EphemeralCardStack(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 20.dp)
+                        .padding(horizontal = 18.dp)
                         .padding(bottom = 10.dp)
                         .clip(RoundedCornerShape(10.dp))
                         .background(LiquidTokens.Colors.AccentAction.copy(alpha = 0.16f))
@@ -344,7 +404,7 @@ fun EphemeralCardStack(
                     modifier = Modifier
                         .fillMaxWidth()
                         .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 20.dp)
+                        .padding(horizontal = 18.dp)
                         .padding(bottom = 12.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
@@ -368,81 +428,108 @@ fun EphemeralCardStack(
 
             HorizontalDivider(color = LiquidTokens.Colors.CardBorder, thickness = 1.dp)
 
-            // All 21 Atomic Primitives (`0x01..=0x15`)
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .verticalScroll(rememberScrollState())
-                    .padding(18.dp),
-                verticalArrangement = Arrangement.spacedBy(LiquidTokens.Layout.SectionSpacing)
-            ) {
-                card.nodes.forEach { node ->
-                    when (node) {
-                        is PrimitiveNode.HeaderStat -> HeaderStatView(node.data)
-                        is PrimitiveNode.SpatialMiniMap -> SpatialMiniMapView(node.data)
-                        is PrimitiveNode.OptionSelector -> OptionSelectorView(
-                            data = node.data,
-                            onSelect = { optId -> onSelectOption(card.cardId, node.id, optId) }
+            // Scrollable Primitive Body with Smooth Bottom Edge Fade
+            val bodyScroll = rememberScrollState()
+            Box(modifier = Modifier.fillMaxSize()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .verticalScroll(bodyScroll)
+                        .padding(start = 18.dp, end = 18.dp, top = 16.dp, bottom = 36.dp),
+                    verticalArrangement = Arrangement.spacedBy(LiquidTokens.Layout.SectionSpacing)
+                ) {
+                    card.nodes.forEach { node ->
+                        when (node) {
+                            is PrimitiveNode.HeaderStat -> HeaderStatView(node.data)
+                            is PrimitiveNode.SpatialMiniMap -> SpatialMiniMapView(node.data)
+                            is PrimitiveNode.OptionSelector -> OptionSelectorView(
+                                data = node.data,
+                                onSelect = { optId -> onSelectOption(card.cardId, node.id, optId) }
+                            )
+                            is PrimitiveNode.SplitAllocator -> SplitAllocatorView(
+                                data = node.data,
+                                onAdjust = { participantId, newShare ->
+                                    onAdjustSplit(card.cardId, node.id, participantId, newShare)
+                                }
+                            )
+                            is PrimitiveNode.TimeSlotPicker -> TimeSlotPickerView(
+                                data = node.data,
+                                onSelectSlot = { slotId -> onSelectTimeSlot(card.cardId, node.id, slotId) }
+                            )
+                            is PrimitiveNode.VerifiedPayTrigger -> VerifiedPayTrigger(
+                                data = node.data,
+                                onAuthorize = onAuthorizePayment
+                            )
+                            is PrimitiveNode.SubscriptionGuard -> SubscriptionGuardPrimitiveView(
+                                data = node.data,
+                                onToggleFreeze = onToggleSubscriptionFreeze
+                            )
+                            is PrimitiveNode.TimelineStream -> TimelineStreamPrimitiveView(node.data)
+                            is PrimitiveNode.ProjectMicroAction -> ProjectMicroActionPrimitiveView(
+                                data = node.data,
+                                onToggleProject = onToggleProjectCompletion
+                            )
+                            is PrimitiveNode.PriceComparator -> PriceComparatorView(node.data)
+                            is PrimitiveNode.FilteredList -> FilteredListView(node.data)
+                            is PrimitiveNode.QrPayBadge -> QrPayBadgePrimitiveView(node.data)
+                            is PrimitiveNode.AlertBanner -> AlertBannerView(node.data, onActionIntent)
+                            is PrimitiveNode.ProgressSkeleton -> ProgressSkeletonView(node.data)
+                            is PrimitiveNode.ActionChipRow -> ActionChipRowView(node.chips, onActionIntent)
+                            is PrimitiveNode.WeatherWidget -> WeatherWidgetCard(node.data)
+                            is PrimitiveNode.CalculatorCard -> CalculatorInteractiveCard(node.data)
+                            is PrimitiveNode.QuizCard -> QuizInteractiveCard(
+                                data = node.data,
+                                onActionIntent = onActionIntent,
+                                bestScore = quizBestScore,
+                                onSelectQuizCategory = onSelectQuizCategory,
+                                onQuizCompleted = onQuizCompleted
+                            )
+                            is PrimitiveNode.KnowledgeCard -> KnowledgeEditorialCard(node.data)
+                            is PrimitiveNode.DataTable -> StructuredDataTable(node.data)
+                            is PrimitiveNode.PermissionGateCard -> PermissionGateCardComposable(
+                                data = node.data,
+                                onResolve = onResolvePermission
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 4.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = null,
+                            tint = LiquidTokens.Colors.TextSecondary.copy(alpha = 0.7f),
+                            modifier = Modifier.size(13.dp)
                         )
-                        is PrimitiveNode.SplitAllocator -> SplitAllocatorView(
-                            data = node.data,
-                            onAdjust = { participantId, newShare ->
-                                onAdjustSplit(card.cardId, node.id, participantId, newShare)
-                            }
-                        )
-                        is PrimitiveNode.TimeSlotPicker -> TimeSlotPickerView(
-                            data = node.data,
-                            onSelectSlot = { slotId -> onSelectTimeSlot(card.cardId, node.id, slotId) }
-                        )
-                        is PrimitiveNode.VerifiedPayTrigger -> VerifiedPayTrigger(
-                            data = node.data,
-                            onAuthorize = onAuthorizePayment
-                        )
-                        is PrimitiveNode.SubscriptionGuard -> SubscriptionGuardPrimitiveView(
-                            data = node.data,
-                            onToggleFreeze = onToggleSubscriptionFreeze
-                        )
-                        is PrimitiveNode.TimelineStream -> TimelineStreamPrimitiveView(node.data)
-                        is PrimitiveNode.ProjectMicroAction -> ProjectMicroActionPrimitiveView(
-                            data = node.data,
-                            onToggleProject = onToggleProjectCompletion
-                        )
-                        is PrimitiveNode.PriceComparator -> PriceComparatorView(node.data)
-                        is PrimitiveNode.FilteredList -> FilteredListView(node.data)
-                        is PrimitiveNode.QrPayBadge -> QrPayBadgePrimitiveView(node.data)
-                        is PrimitiveNode.AlertBanner -> AlertBannerView(node.data, onActionIntent)
-                        is PrimitiveNode.ProgressSkeleton -> ProgressSkeletonView(node.data)
-                        is PrimitiveNode.ActionChipRow -> ActionChipRowView(node.chips, onActionIntent)
-                        is PrimitiveNode.WeatherWidget -> WeatherWidgetCard(node.data)
-                        is PrimitiveNode.CalculatorCard -> CalculatorInteractiveCard(node.data)
-                        is PrimitiveNode.QuizCard -> QuizInteractiveCard(node.data, onActionIntent)
-                        is PrimitiveNode.KnowledgeCard -> KnowledgeEditorialCard(node.data)
-                        is PrimitiveNode.DataTable -> StructuredDataTable(node.data)
-                        is PrimitiveNode.PermissionGateCard -> PermissionGateCardComposable(
-                            data = node.data,
-                            onResolve = onResolvePermission
+                        Spacer(modifier = Modifier.size(6.dp))
+                        Text(
+                            text = "Glissez vers la gauche pour fermer",
+                            style = LiquidTokens.TypographyTokens.Caption,
+                            color = LiquidTokens.Colors.TextSecondary.copy(alpha = 0.8f)
                         )
                     }
                 }
 
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 4.dp),
-                    horizontalArrangement = Arrangement.Center,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(
-                        Icons.AutoMirrored.Filled.ArrowBack,
-                        contentDescription = null,
-                        tint = LiquidTokens.Colors.TextSecondary.copy(alpha = 0.7f),
-                        modifier = Modifier.size(13.dp)
-                    )
-                    Spacer(modifier = Modifier.size(6.dp))
-                    Text(
-                        text = "Glissez vers la gauche pour fermer",
-                        style = LiquidTokens.TypographyTokens.Caption,
-                        color = LiquidTokens.Colors.TextSecondary.copy(alpha = 0.8f)
+                // Smooth VisionOS-style bottom edge fade gradient
+                if (bodyScroll.canScrollForward) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                            .height(32.dp)
+                            .background(
+                                androidx.compose.ui.graphics.Brush.verticalGradient(
+                                    colors = listOf(
+                                        androidx.compose.ui.graphics.Color.Transparent,
+                                        LiquidTokens.Colors.CardSurface
+                                    )
+                                )
+                            )
                     )
                 }
             }
@@ -564,7 +651,7 @@ private fun SpatialMiniMapView(data: SpatialMiniMapData) {
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             Icon(
-                Icons.Filled.DirectionsWalk,
+                Icons.AutoMirrored.Filled.DirectionsWalk,
                 contentDescription = null,
                 tint = LiquidTokens.Colors.AccentAction,
                 modifier = Modifier.size(15.dp)

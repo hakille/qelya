@@ -1,5 +1,5 @@
 -- =============================================================================
--- Liquid Cards OS — PostgreSQL 16 Production Migration 0005
+-- Qelya v0.5.0 — PostgreSQL 16 Production Migration 0005
 -- Model Context Protocol (MCP) Servers, Tool Grants, Sentinel Proactive Goals
 -- & Proactive A2UI 1.0 Signal Pulses
 -- =============================================================================

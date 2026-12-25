@@ -17,10 +17,36 @@ public struct LiquidSpatialShellView: View {
     }
 
     public var body: some View {
+        let auroraColor = LiquidTokens.Colors.auroraTint(for: store.activeMasterCard)
+
         ZStack(alignment: .bottom) {
-            // Deep Night Blue OLED Canvas
-            LiquidTokens.Colors.canvasBackground
-                .ignoresSafeArea()
+            // Deep Night Blue OLED Canvas + Dynamic Pillar-Synced Ambient Aurora
+            ZStack {
+                LiquidTokens.Colors.canvasBackground
+
+                RadialGradient(
+                    colors: [
+                        auroraColor.opacity(0.22),
+                        auroraColor.opacity(0.06),
+                        Color.clear
+                    ],
+                    center: UnitPoint(x: 0.5, y: 0.04),
+                    startRadius: 18,
+                    endRadius: 420
+                )
+                .animation(.easeInOut(duration: 0.45), value: store.activeMasterCard)
+
+                RadialGradient(
+                    colors: [
+                        LiquidTokens.Colors.accentAction.opacity(0.10),
+                        Color.clear
+                    ],
+                    center: UnitPoint(x: 0.85, y: 0.92),
+                    startRadius: 10,
+                    endRadius: 280
+                )
+            }
+            .ignoresSafeArea()
 
             // Layer A — Proactive Pulse Strip + Permanent Master Deck
             VStack(spacing: 10) {
@@ -41,7 +67,7 @@ public struct LiquidSpatialShellView: View {
                 }
 
                 MasterDeckView(store: store)
-                    .padding(.bottom, LiquidTokens.Layout.omniBarHeight + 18)
+                    .padding(.bottom, LiquidTokens.Layout.omniBarHeight + 52)
                     .scaleEffect(store.ephemeralStack.isEmpty ? 1.0 : 0.96)
                     .opacity(store.ephemeralStack.isEmpty ? 1.0 : 0.58)
                     .animation(LiquidTokens.Motion.ephemeralPresent, value: store.ephemeralStack.isEmpty)
@@ -52,7 +78,7 @@ public struct LiquidSpatialShellView: View {
             EphemeralCardOverlay(store: store)
                 .animation(LiquidTokens.Motion.ephemeralPresent, value: store.ephemeralStack.last?.cardId)
 
-            // Layer C — Persistent Bottom Thumb Zone Omni-Input Bar
+            // Layer C — Persistent Bottom Thumb Zone Omni-Input Bar + Quick-Intent Chips
             OmniInputBarView(store: store)
                 .padding(.bottom, 10)
         }
@@ -71,13 +97,23 @@ public struct LiquidSpatialShellView: View {
             ConnectedAppsSheetView(store: store)
         }
         .sheet(isPresented: $store.showAutonomySheet) {
-            AutonomyCenterSheetView(store: store)
+            AutonomyCenterSheetView(
+                store: store,
+                initialTabRaw: store.autonomyInitialTabRaw
+            )
         }
         .sheet(isPresented: $store.showAuthPasskeySheet) {
             AuthPasskeySheetView(store: store)
         }
         .sheet(isPresented: $store.showVisionViewfinderSheet) {
             VisionViewfinderSheetView(store: store)
+        }
+        .sheet(isPresented: $store.showCardHistorySheet) {
+            CardHistorySheetView(store: store)
+        }
+        .sheet(isPresented: $store.showOnboardingSheet) {
+            QelyaOnboardingSheetView(store: store)
+                .interactiveDismissDisabled(false)
         }
     }
 

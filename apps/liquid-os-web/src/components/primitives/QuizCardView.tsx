@@ -5,11 +5,21 @@ import {
   Check,
   CheckCircle2,
   ChevronLeft,
+  Flame,
   RotateCcw,
   Sparkles,
   Trophy,
 } from 'lucide-react';
+import {
+  QUIZ_CATEGORIES,
+  type QuizCategoryId,
+} from '../../lib/generativeCatalog';
 import { tactileFeedback } from '../../lib/haptics';
+import {
+  loadQuizStats,
+  recordQuizAnswer,
+  type PersistedQuizStats,
+} from '../../lib/persistence';
 
 export interface QuizOption {
   id: string;
@@ -39,6 +49,16 @@ export interface QuizCardViewProps {
 
 const OPTION_LETTERS = ['A', 'B', 'C', 'D', 'E', 'F'];
 
+function detectCategoryId(topic: string): QuizCategoryId | null {
+  const lower = topic.toLowerCase();
+  if (lower.includes('scien')) return 'sciences';
+  if (lower.includes('hist')) return 'histoire';
+  if (lower.includes('géo') || lower.includes('geo')) return 'geographie';
+  if (lower.includes('tech') || lower.includes('ia')) return 'tech';
+  if (lower.includes('cult')) return 'culture';
+  return null;
+}
+
 export const QuizCardView: React.FC<QuizCardViewProps> = ({ data, onTriggerIntent }) => {
   const isGuided = useMemo(() => {
     const m = data.mode.trim().toLowerCase();
@@ -46,27 +66,34 @@ export const QuizCardView: React.FC<QuizCardViewProps> = ({ data, onTriggerInten
     return data.questions.length > 0 && data.questions.every((q) => !q.correct_option_id);
   }, [data.mode, data.questions]);
 
+  const [selectedCategory, setSelectedCategory] = useState<QuizCategoryId | null>(() =>
+    detectCategoryId(data.topic)
+  );
+  const [overridePack, setOverridePack] = useState<QuizCard | null>(null);
   const [currentIdx, setCurrentIdx] = useState(0);
   const [answers, setAnswers] = useState<Record<string, string>>({});
   const [finished, setFinished] = useState(false);
+  const [quizStats, setQuizStats] = useState<PersistedQuizStats>(() => loadQuizStats());
 
-  // Reset internal progress cleanly if a brand new QuizCard arrives
   useEffect(() => {
+    setOverridePack(null);
+    setSelectedCategory(detectCategoryId(data.topic));
     setCurrentIdx(0);
     setAnswers({});
     setFinished(false);
   }, [data.topic, data.mode, data.questions.length]);
 
-  const total = data.questions.length;
-  const currentQuestion = data.questions[currentIdx];
+  const activeData = overridePack ?? data;
+  const total = activeData.questions.length;
+  const currentQuestion = activeData.questions[currentIdx];
 
   const correctCount = useMemo(() => {
     if (isGuided) return 0;
-    return data.questions.reduce((acc, q) => {
+    return activeData.questions.reduce((acc, q) => {
       const picked = answers[q.id];
       return picked && q.correct_option_id && picked === q.correct_option_id ? acc + 1 : acc;
     }, 0);
-  }, [answers, data.questions, isGuided]);
+  }, [answers, activeData.questions, isGuided]);
 
   const answeredCount = Object.keys(answers).length;
   const scorePct = total > 0 ? Math.round((correctCount / total) * 100) : 0;
@@ -79,18 +106,38 @@ export const QuizCardView: React.FC<QuizCardViewProps> = ({ data, onTriggerInten
   const hasPicked = typeof pickedId === 'string';
   const isLast = currentIdx === total - 1;
 
+  const switchCategory = (catId: QuizCategoryId) => {
+    const pack = QUIZ_CATEGORIES.find((c) => c.id === catId);
+    if (!pack) return;
+    tactileFeedback.playTap('light');
+    setSelectedCategory(catId);
+    setOverridePack({
+      topic: pack.label,
+      mode: 'quiz',
+      intro: pack.intro,
+      questions: pack.questions,
+    });
+    setCurrentIdx(0);
+    setAnswers({});
+    setFinished(false);
+  };
+
   const handleSelectOption = (optionId: string) => {
-    // In quiz mode, lock choice after first selection so score is fair
     if (!isGuided && hasPicked) return;
 
     setAnswers((prev) => ({ ...prev, [currentQuestion.id]: optionId }));
 
     if (isGuided) {
       tactileFeedback.playTap('light');
-    } else if (currentQuestion.correct_option_id === optionId) {
-      tactileFeedback.playSuccessPop();
     } else {
-      tactileFeedback.playTap('medium');
+      const isRight = currentQuestion.correct_option_id === optionId;
+      const updated = recordQuizAnswer(isRight);
+      setQuizStats(updated);
+      if (isRight) {
+        tactileFeedback.playSuccessPop();
+      } else {
+        tactileFeedback.playTap('medium');
+      }
     }
   };
 
@@ -119,9 +166,15 @@ export const QuizCardView: React.FC<QuizCardViewProps> = ({ data, onTriggerInten
     setFinished(false);
   };
 
+  const handleNextCategory = () => {
+    const idx = QUIZ_CATEGORIES.findIndex((c) => c.id === selectedCategory);
+    const nextPack = QUIZ_CATEGORIES[(idx + 1 + QUIZ_CATEGORIES.length) % QUIZ_CATEGORIES.length];
+    switchCategory(nextPack.id);
+  };
+
   const handleGenerateRecommendation = () => {
     tactileFeedback.playSuccessPop();
-    const summaryParts = data.questions
+    const summaryParts = activeData.questions
       .map((q) => {
         const picked = q.options.find((o) => o.id === answers[q.id]);
         return picked ? picked.label : null;
@@ -130,18 +183,42 @@ export const QuizCardView: React.FC<QuizCardViewProps> = ({ data, onTriggerInten
 
     const intentCmd =
       summaryParts.length > 0
-        ? `Recommandation ${data.topic} : ${summaryParts.join(', ')}`
-        : `Recommandation ${data.topic}`;
+        ? `Recommandation ${activeData.topic} : ${summaryParts.join(', ')}`
+        : `Recommandation ${activeData.topic}`;
     onTriggerIntent?.(intentCmd);
   };
 
-  // Summary screen (Quiz Score Ring OR Guided Preferences Recap)
+  const renderCategoryStrip = () => {
+    if (isGuided) return null;
+    return (
+      <div className="quiz-category-strip" role="tablist" aria-label="Catégories de quiz">
+        {QUIZ_CATEGORIES.map((cat) => {
+          const active = selectedCategory === cat.id;
+          return (
+            <button
+              key={cat.id}
+              type="button"
+              role="tab"
+              id={`quiz-cat-${cat.id}`}
+              aria-selected={active}
+              className={`quiz-cat-chip ${active ? 'is-active' : ''}`}
+              onClick={() => switchCategory(cat.id)}
+            >
+              {cat.shortLabel}
+            </button>
+          );
+        })}
+      </div>
+    );
+  };
+
+  // Summary screen
   if (finished) {
     if (isGuided) {
       return (
-        <section className="quiz-card" id="primitive-quiz-card" aria-label={data.topic}>
+        <section className="quiz-card" id="primitive-quiz-card" aria-label={activeData.topic}>
           <div className="quiz-top-bar">
-            <span className="quiz-topic">{data.topic}</span>
+            <span className="quiz-topic">{activeData.topic}</span>
             <span className="quiz-mode-pill quiz-mode-pill--ai">
               <Sparkles size={11} />
               Synthèse IA
@@ -151,7 +228,7 @@ export const QuizCardView: React.FC<QuizCardViewProps> = ({ data, onTriggerInten
           <div className="quiz-summary-guided">
             <div className="quiz-summary-title">Vos préférences retenues</div>
             <div className="quiz-pref-list">
-              {data.questions.map((q) => {
+              {activeData.questions.map((q) => {
                 const opt = q.options.find((o) => o.id === answers[q.id]);
                 return (
                   <div key={q.id} className="quiz-pref-item">
@@ -184,12 +261,10 @@ export const QuizCardView: React.FC<QuizCardViewProps> = ({ data, onTriggerInten
       );
     }
 
-    // Quiz mode final score ring
     const radius = 34;
     const circumference = 2 * Math.PI * radius;
     const strokeOffset = circumference * (1 - scorePct / 100);
-    const ringTone =
-      scorePct >= 70 ? 'emerald' : scorePct >= 40 ? 'blue' : 'amber';
+    const ringTone = scorePct >= 70 ? 'emerald' : scorePct >= 40 ? 'blue' : 'amber';
     const verdict =
       scorePct === 100
         ? 'Sans faute !'
@@ -200,13 +275,21 @@ export const QuizCardView: React.FC<QuizCardViewProps> = ({ data, onTriggerInten
             : 'À retravailler';
 
     return (
-      <section className="quiz-card" id="primitive-quiz-card" aria-label={`Résultat ${data.topic}`}>
+      <section className="quiz-card" id="primitive-quiz-card" aria-label={`Résultat ${activeData.topic}`}>
+        {renderCategoryStrip()}
+
         <div className="quiz-top-bar">
-          <span className="quiz-topic">{data.topic}</span>
-          <span className="quiz-score-pill tabular-nums">
-            <Trophy size={11} />
-            {correctCount}/{total}
-          </span>
+          <span className="quiz-topic">{activeData.topic}</span>
+          <div className="quiz-badges-row">
+            <span className="quiz-streak-pill tabular-nums" title="Série de bonnes réponses">
+              <Flame size={11} />
+              Série {quizStats.streak}
+            </span>
+            <span className="quiz-score-pill tabular-nums">
+              <Trophy size={11} />
+              {correctCount}/{total}
+            </span>
+          </div>
         </div>
 
         <div className="quiz-summary-score">
@@ -249,12 +332,18 @@ export const QuizCardView: React.FC<QuizCardViewProps> = ({ data, onTriggerInten
             <div className="quiz-verdict-title">{verdict}</div>
             <div className="quiz-verdict-sub tabular-nums">
               {correctCount} bonne{correctCount > 1 ? 's' : ''} réponse{correctCount > 1 ? 's' : ''} sur{' '}
-              {total}
+              {total} · Record : {quizStats.bestStreak} d’affilée
             </div>
-            <button type="button" className="quiz-secondary-btn quiz-replay-btn" onClick={handleReplay}>
-              <RotateCcw size={13} />
-              <span>Rejouer</span>
-            </button>
+            <div className="quiz-summary-btns">
+              <button type="button" className="quiz-primary-btn" onClick={handleNextCategory}>
+                <span>Thème suivant</span>
+                <ArrowRight size={13} />
+              </button>
+              <button type="button" className="quiz-secondary-btn" onClick={handleReplay}>
+                <RotateCcw size={13} />
+                <span>Rejouer</span>
+              </button>
+            </div>
           </div>
         </div>
       </section>
@@ -264,11 +353,13 @@ export const QuizCardView: React.FC<QuizCardViewProps> = ({ data, onTriggerInten
   const progressPct = ((currentIdx + (hasPicked ? 1 : 0.25)) / total) * 100;
 
   return (
-    <section className="quiz-card" id="primitive-quiz-card" aria-label={data.topic}>
+    <section className="quiz-card" id="primitive-quiz-card" aria-label={activeData.topic}>
+      {renderCategoryStrip()}
+
       {/* Progress & mode bar */}
       <div className="quiz-top-bar">
         <div className="quiz-top-left">
-          <span className="quiz-topic">{data.topic}</span>
+          <span className="quiz-topic">{activeData.topic}</span>
           <span className="quiz-step-counter tabular-nums">
             Question {currentIdx + 1} / {total}
           </span>
@@ -280,9 +371,19 @@ export const QuizCardView: React.FC<QuizCardViewProps> = ({ data, onTriggerInten
             Question IA
           </span>
         ) : (
-          <span className="quiz-score-pill tabular-nums">
-            Score {correctCount}/{answeredCount}
-          </span>
+          <div className="quiz-badges-row">
+            <span
+              className={`quiz-streak-pill tabular-nums ${quizStats.streak >= 3 ? 'is-hot' : ''}`}
+              id="quiz-streak-badge"
+              title={`Meilleure série : ${quizStats.bestStreak}`}
+            >
+              <Flame size={11} />
+              {quizStats.streak}
+            </span>
+            <span className="quiz-score-pill tabular-nums">
+              Score {correctCount}/{answeredCount}
+            </span>
+          </div>
         )}
       </div>
 
@@ -295,7 +396,7 @@ export const QuizCardView: React.FC<QuizCardViewProps> = ({ data, onTriggerInten
       </div>
 
       {/* Editorial intro on first question */}
-      {currentIdx === 0 && data.intro && <p className="quiz-intro">{data.intro}</p>}
+      {currentIdx === 0 && activeData.intro && <p className="quiz-intro">{activeData.intro}</p>}
 
       {/* Active question prompt */}
       <h3 className="quiz-prompt">{currentQuestion.prompt}</h3>

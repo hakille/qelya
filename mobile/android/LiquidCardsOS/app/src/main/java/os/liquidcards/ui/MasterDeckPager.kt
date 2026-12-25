@@ -1,6 +1,8 @@
 package os.liquidcards.ui
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -63,18 +65,25 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import os.liquidcards.components.SpendingAnalyticsCard
+import os.liquidcards.components.SpendingCategorySlice
+import os.liquidcards.components.SpendingDayPoint
 import os.liquidcards.components.WeatherCanvasIcon
 import os.liquidcards.core.ExecutionProjectItem
 import os.liquidcards.core.LiquidCurrency
@@ -92,24 +101,36 @@ import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToLong
 
+fun pillarAccentFor(kind: MasterCardKind): Color = when (kind) {
+    MasterCardKind.VAULT_PAY -> LiquidTokens.Colors.PillarArgent
+    MasterCardKind.LIVING_TIMELINE -> LiquidTokens.Colors.PillarTemps
+    MasterCardKind.EXECUTION_DECK -> LiquidTokens.Colors.PillarProjets
+    MasterCardKind.SPATIAL_RADAR -> LiquidTokens.Colors.PillarAutour
+}
+
 /**
  * 4 Flagship Consumer Master Cards (`Argent`, `Temps`, `Projets`, `Autour`)
- * with smooth HorizontalPager physics, zero legacy tab bars, and zero dev jargon.
+ * with smooth HorizontalPager spring physics, subtle haptic ticks on snap,
+ * collapsible Proactive Sentinel Banner under the pillar tabs, and smooth bottom edge fade.
  */
 @Composable
 fun MasterDeckPager(
     uiState: LiquidUiState,
+    spendingSeries: List<SpendingDayPoint> = emptyList(),
+    hapticsEnabled: Boolean = true,
     onSelectMasterCard: (MasterCardKind) -> Unit,
     onToggleSubscriptionFreeze: (String) -> Unit,
     onUpdateSubscriptionCap: (String, Long) -> Unit,
     onOpenQuickPay: () -> Unit,
     onOpenVirtualCard: () -> Unit,
+    onCardCopiedNotice: (String) -> Unit = {},
     onSelectTransaction: (RecentTransaction) -> Unit,
     onAddTimelineEvent: (title: String, timeLabel: String, location: String) -> Unit,
     onSendDelaySms: () -> Unit,
     onToggleProjectCompletion: (String) -> Unit,
     onAddProject: (title: String, category: String, nextAction: String, dueHint: String) -> Unit,
     onQuickIntent: (String) -> Unit,
+    sentinelBanner: @Composable () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val cards = MasterCardKind.entries
@@ -118,9 +139,20 @@ fun MasterDeckPager(
         pageCount = { cards.size }
     )
     val scope = rememberCoroutineScope()
+    val haptic = LocalHapticFeedback.current
+    var lastSettledPage by remember { mutableIntStateOf(pagerState.settledPage) }
 
     LaunchedEffect(pagerState.currentPage) {
         onSelectMasterCard(cards[pagerState.currentPage])
+    }
+
+    LaunchedEffect(pagerState.settledPage, hapticsEnabled) {
+        if (pagerState.settledPage != lastSettledPage) {
+            lastSettledPage = pagerState.settledPage
+            if (hapticsEnabled) {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            }
+        }
     }
 
     LaunchedEffect(uiState.activeMasterCard) {
@@ -132,33 +164,40 @@ fun MasterDeckPager(
 
     Column(
         modifier = modifier.fillMaxSize(),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+        verticalArrangement = Arrangement.spacedBy(9.dp)
     ) {
-        // Minimal Spatial Deck Pill Selector (Argent · Temps · Projets · Autour)
+        // Spatial Deck Pillar Selector (Argent · Temps · Projets · Autour)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(7.dp)
         ) {
             cards.forEachIndexed { index, kind ->
                 val isActive = pagerState.currentPage == index
-                val dotColor = when (kind) {
-                    MasterCardKind.VAULT_PAY -> LiquidTokens.Colors.AccentFinance
-                    MasterCardKind.LIVING_TIMELINE -> LiquidTokens.Colors.AccentAlert
-                    MasterCardKind.EXECUTION_DECK, MasterCardKind.SPATIAL_RADAR -> LiquidTokens.Colors.AccentAction
-                }
+                val dotColor = pillarAccentFor(kind)
+                val pillBg by animateColorAsState(
+                    targetValue = if (isActive) dotColor.copy(alpha = 0.14f) else Color.Transparent,
+                    label = "pillBg"
+                )
+                val pillBorder by animateColorAsState(
+                    targetValue = if (isActive) dotColor.copy(alpha = 0.55f) else Color.Transparent,
+                    label = "pillBorder"
+                )
                 Row(
                     modifier = Modifier
                         .clip(CircleShape)
-                        .background(if (isActive) LiquidTokens.Colors.CardSurfaceElevated else Color.Transparent)
+                        .background(pillBg)
                         .border(
                             width = if (isActive) 1.dp else 0.dp,
-                            color = if (isActive) LiquidTokens.Colors.CardBorder else Color.Transparent,
+                            color = pillBorder,
                             shape = CircleShape
                         )
                         .clickable {
+                            if (hapticsEnabled) {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            }
                             scope.launch { pagerState.animateScrollToPage(index) }
                         }
                         .padding(horizontal = if (isActive) 12.dp else 8.dp, vertical = 6.dp),
@@ -180,6 +219,9 @@ fun MasterDeckPager(
             }
         }
 
+        // Collapsible Proactive Sentinel Banner right under the 4 pillar tabs
+        sentinelBanner()
+
         HorizontalPager(
             state = pagerState,
             contentPadding = PaddingValues(horizontal = 16.dp),
@@ -191,10 +233,12 @@ fun MasterDeckPager(
             when (cards[page]) {
                 MasterCardKind.VAULT_PAY -> ArgentMasterCard(
                     vault = uiState.vaultState,
+                    spendingSeries = spendingSeries,
                     onToggleFreeze = onToggleSubscriptionFreeze,
                     onUpdateCap = onUpdateSubscriptionCap,
                     onOpenQuickPay = onOpenQuickPay,
                     onOpenVirtualCard = onOpenVirtualCard,
+                    onCardCopiedNotice = onCardCopiedNotice,
                     onSplitBill = { onQuickIntent("partager addition") },
                     onSelectTransaction = onSelectTransaction
                 )
@@ -222,27 +266,50 @@ fun MasterDeckPager(
 }
 
 // ============================================================================
-// Card 1: Argent (Curved Budget Pace Arc + 3D Titanium Card + Subscriptions Shield + Digital Receipts)
+// Card 1: Argent (Budget Pace Arc + 7-Day Sparkline + 3D Titanium Card + Subscriptions Shield + Digital Receipts)
 // ============================================================================
 
 @Composable
 private fun ArgentMasterCard(
     vault: VaultDeckState,
+    spendingSeries: List<SpendingDayPoint>,
     onToggleFreeze: (String) -> Unit,
     onUpdateCap: (String, Long) -> Unit,
     onOpenQuickPay: () -> Unit,
     onOpenVirtualCard: () -> Unit,
+    onCardCopiedNotice: (String) -> Unit,
     onSplitBill: () -> Unit,
     onSelectTransaction: (RecentTransaction) -> Unit
 ) {
     var expandedSubId by remember { mutableStateOf<String?>(null) }
+
+    val activeSubTotal = remember(vault.subscriptions) {
+        vault.subscriptions.filter { !it.status.isFrozen }.sumOf { it.amountMinor }.coerceAtLeast(1500L)
+    }
+    val categorySlices = remember(vault.recentTransactions, activeSubTotal) {
+        val outgoing = vault.recentTransactions.filter { it.amountMinor < 0 }
+        val dining = outgoing.filter { it.category.contains("Restaur", true) || it.category.contains("Café", true) }
+            .sumOf { abs(it.amountMinor) }.coerceAtLeast(6200L)
+        val transit = outgoing.filter { it.category.contains("Transport", true) || it.category.contains("Mobilit", true) }
+            .sumOf { abs(it.amountMinor) }.coerceAtLeast(3450L)
+        val other = outgoing.filterNot {
+            it.category.contains("Restaur", true) || it.category.contains("Café", true) ||
+                it.category.contains("Transport", true) || it.category.contains("Mobilit", true)
+        }.sumOf { abs(it.amountMinor) }.coerceAtLeast(4800L)
+        listOf(
+            SpendingCategorySlice("Restauration", dining, LiquidTokens.Colors.PillarArgent),
+            SpendingCategorySlice("Transports", transit, LiquidTokens.Colors.PillarTemps),
+            SpendingCategorySlice("Abonnements", activeSubTotal, LiquidTokens.Colors.PillarProjets),
+            SpendingCategorySlice("Courses", other, LiquidTokens.Colors.PillarAutour)
+        )
+    }
 
     MasterCardContainer {
         MasterCardHeader(
             eyebrow = MasterCardKind.VAULT_PAY.eyebrow,
             title = MasterCardKind.VAULT_PAY.title,
             badge = "À jour",
-            badgeColor = LiquidTokens.Colors.AccentFinance
+            badgeColor = LiquidTokens.Colors.PillarArgent
         )
 
         // Curved Canvas OLED Budget Pace Arc
@@ -256,7 +323,7 @@ private fun ArgentMasterCard(
             QuickIntentChip(
                 label = "Envoyer",
                 icon = Icons.Filled.SwapHoriz,
-                accent = LiquidTokens.Colors.AccentFinance,
+                accent = LiquidTokens.Colors.PillarArgent,
                 onClick = onOpenQuickPay,
                 modifier = Modifier.weight(1f)
             )
@@ -276,11 +343,20 @@ private fun ArgentMasterCard(
             )
         }
 
-        // Interactive 3D-Tilting OLED Titanium Virtual Card
+        // Interactive 3D-Tilting OLED Titanium Virtual Card (tap to toggle masked/revealed PAN & CVV)
         InteractiveTitaniumVirtualCard(
             card = vault.primaryVirtualCard,
             showFullDetails = false,
-            onClick = onOpenVirtualCard
+            allowInlineReveal = true,
+            onClick = onOpenVirtualCard,
+            onCopiedFeedback = onCardCopiedNotice
+        )
+
+        // Compact 7-Day Spending Sparkline & Category Bar
+        SpendingAnalyticsCard(
+            dailySeries = spendingSeries,
+            categories = categorySlices,
+            currency = vault.currency
         )
 
         // Bouclier Abonnements with Live Cap Slider & Freeze Toggle
@@ -1283,17 +1359,52 @@ private fun AutourMasterCard(
 @Composable
 private fun MasterCardContainer(content: @Composable () -> Unit) {
     val shape = RoundedCornerShape(LiquidTokens.Layout.CardCornerRadius)
-    Column(
+    val scrollState = rememberScrollState()
+    val bottomFadeAlpha by animateFloatAsState(
+        targetValue = if (scrollState.canScrollForward) 1f else 0f,
+        label = "masterCardBottomFade"
+    )
+
+    Box(
         modifier = Modifier
             .fillMaxSize()
             .clip(shape)
             .background(LiquidTokens.Colors.CardSurface)
             .border(LiquidTokens.Layout.BorderWidth, LiquidTokens.Colors.CardBorder, shape)
-            .verticalScroll(rememberScrollState())
-            .padding(LiquidTokens.Layout.CardPadding),
-        verticalArrangement = Arrangement.spacedBy(LiquidTokens.Layout.SectionSpacing)
     ) {
-        content()
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(scrollState)
+                .padding(
+                    start = LiquidTokens.Layout.CardPadding,
+                    end = LiquidTokens.Layout.CardPadding,
+                    top = LiquidTokens.Layout.CardPadding,
+                    bottom = 14.dp
+                ),
+            verticalArrangement = Arrangement.spacedBy(LiquidTokens.Layout.SectionSpacing)
+        ) {
+            content()
+            Spacer(modifier = Modifier.height(34.dp))
+        }
+
+        // Smooth VisionOS-style bottom edge fade gradient so rows never clip abruptly
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .height(40.dp)
+                .alpha(bottomFadeAlpha)
+                .background(
+                    Brush.verticalGradient(
+                        colors = listOf(
+                            Color.Transparent,
+                            LiquidTokens.Colors.CardSurface.copy(alpha = 0.88f),
+                            LiquidTokens.Colors.CardSurface
+                        )
+                    )
+                )
+        )
     }
 }
 

@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Blocks, Maximize2, Minimize2, RotateCcw, Sliders } from 'lucide-react';
+import { Blocks, Bookmark, Command, Maximize2, Minimize2, RotateCcw, Sliders } from 'lucide-react';
 import { QelyaMark } from './components/common/QelyaMark';
 import {
   apiAddProject,
@@ -18,7 +18,9 @@ import {
   apiCreateP2pChallenge,
   apiCreateSingleUseCard,
   apiExecutePayment,
+  apiHealth,
   apiLedgerJournal,
+  apiLedgerTransfer,
   apiMcpCall,
   apiMcpList,
   apiMcpRegister,
@@ -35,7 +37,9 @@ import {
   apiRoutineToggle,
   apiRunIntent,
   apiRunVision,
+  apiSaveCardSnapshot,
   apiShareCard,
+  apiSpendingAnalytics,
   apiTimelineAction,
   apiToggleProject,
   apiUpdatePreferences,
@@ -44,6 +48,12 @@ import {
 } from './lib/api';
 import { DEFAULT_PROACTIVE_ROUTINES } from './lib/offlineFallback';
 import { tactileFeedback } from './lib/haptics';
+import {
+  loadPersistedState,
+  savePersistedPatch,
+  type PersistedVaultOverrides,
+  type StoredCardEntry,
+} from './lib/persistence';
 import type {
   AuditLogEntryDto,
   AuthLoginPayload,
@@ -67,16 +77,18 @@ import type {
   RecentTransaction,
   RegisterMcpServerPayload,
   SingleUseVirtualCard,
+  SpendingAnalyticsResponse,
   TelemetryFrameLog,
   TimelineAddEventPayload,
   UpdateAutonomyPayload,
   UserPreferences,
+  VaultPayData,
   VisionSceneId,
 } from './lib/types';
 import { MasterDeck } from './components/master/MasterDeck';
 import { QuickPaySheet } from './components/master/QuickPaySheet';
 import { EphemeralCardOverlay } from './components/ephemeral/EphemeralCardOverlay';
-import { OmniInputBar, type RecentCardSummary } from './components/omni/OmniInputBar';
+import { OmniInputBar } from './components/omni/OmniInputBar';
 import { VisionViewfinder } from './components/omni/VisionViewfinder';
 import { OnboardingOverlay } from './components/omni/OnboardingOverlay';
 import { VirtualCardModal } from './components/omni/VirtualCardModal';
@@ -92,6 +104,8 @@ import {
   ProfileSettingsSheet,
   type ProfilePreferencesPayload,
 } from './components/overlays/ProfileSettingsSheet';
+import { CommandPalette } from './components/overlays/CommandPalette';
+import { CardHistorySheet } from './components/overlays/CardHistorySheet';
 import { TelemetryDrawer } from './components/telemetry/TelemetryDrawer';
 import { SharedCardPage } from './components/share/SharedCardPage';
 
@@ -101,6 +115,45 @@ const DEFAULT_AUTONOMY_POLICY: AutonomyPolicyDto = {
   global_level: 2,
   domain_levels: {},
 };
+
+function applyVaultOverrides(vault: VaultPayData, overrides?: PersistedVaultOverrides): VaultPayData {
+  if (!overrides) return vault;
+  const subStatuses = overrides.subscription_statuses ?? {};
+  const subscriptions = vault.subscriptions.map((s) =>
+    subStatuses[s.id] ? { ...s, status: subStatuses[s.id] } : s
+  );
+  const existingIds = new Set(vault.recent_transactions.map((t) => t.id));
+  const extraTx = (overrides.extra_transactions ?? []).filter((t) => !existingIds.has(t.id));
+  return {
+    ...vault,
+    checking_minor:
+      typeof overrides.checking_minor === 'number' ? overrides.checking_minor : vault.checking_minor,
+    vault_reserved_minor:
+      typeof overrides.vault_reserved_minor === 'number'
+        ? overrides.vault_reserved_minor
+        : vault.vault_reserved_minor,
+    remaining_to_live_minor:
+      typeof overrides.remaining_to_live_minor === 'number'
+        ? overrides.remaining_to_live_minor
+        : vault.remaining_to_live_minor,
+    subscriptions,
+    recent_transactions: [...extraTx, ...vault.recent_transactions].slice(0, 12),
+  };
+}
+
+function extractVaultOverrides(vault: VaultPayData): PersistedVaultOverrides {
+  const subscription_statuses: Record<string, VaultPayData['subscriptions'][number]['status']> = {};
+  for (const s of vault.subscriptions) {
+    subscription_statuses[s.id] = s.status;
+  }
+  return {
+    checking_minor: vault.checking_minor,
+    vault_reserved_minor: vault.vault_reserved_minor,
+    remaining_to_live_minor: vault.remaining_to_live_minor,
+    subscription_statuses,
+    extra_transactions: vault.recent_transactions.filter((t) => t.id !== 'tx-01' && t.id !== 'tx-02').slice(0, 8),
+  };
+}
 
 interface ActiveEphemeral {
   card: CardSchema;
@@ -175,7 +228,10 @@ export const App: React.FC = () => {
 };
 
 const LiquidOsShell: React.FC = () => {
+  const initialPersisted = useMemo(() => loadPersistedState(), []);
+
   const [masterDeck, setMasterDeck] = useState<MasterDeckState | null>(null);
+  const [spendingAnalytics, setSpendingAnalytics] = useState<SpendingAnalyticsResponse | null>(null);
   const [userPreferences, setUserPreferences] = useState<UserPreferences>({
     display_name: 'Alex Moreau',
     dietary: ['Végétarien', 'Sans arachides'],
@@ -184,8 +240,10 @@ const LiquidOsShell: React.FC = () => {
     home_address: '14 Rue de Turenne, Paris 4e',
     work_address: 'Station F, Paris 13e',
   });
-  const [deckIndex, setDeckIndex] = useState(0);
-  const [layoutMode, setLayoutMode] = useState<'compact' | 'wide'>('compact');
+  const [deckIndex, setDeckIndex] = useState<number>(() => initialPersisted.activeDeckIndex ?? 0);
+  const [layoutMode, setLayoutMode] = useState<'compact' | 'wide'>(
+    () => initialPersisted.layoutMode ?? 'compact'
+  );
   const [isDesktopWideCapable, setIsDesktopWideCapable] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.innerWidth >= 1024 : false
   );
@@ -194,7 +252,12 @@ const LiquidOsShell: React.FC = () => {
   const [devicePubkeyHex, setDevicePubkeyHex] = useState('');
 
   const [ephemeral, setEphemeral] = useState<ActiveEphemeral | null>(null);
-  const [recentCards, setRecentCards] = useState<RecentCardSummary[]>([]);
+  const [recentCards, setRecentCards] = useState<StoredCardEntry[]>(
+    () => initialPersisted.recentCards ?? []
+  );
+  const [pinnedCards, setPinnedCards] = useState<StoredCardEntry[]>(
+    () => initialPersisted.pinnedCards ?? []
+  );
   const [intentBusy, setIntentBusy] = useState(false);
   const [mutating, setMutating] = useState(false);
 
@@ -205,16 +268,23 @@ const LiquidOsShell: React.FC = () => {
   const [autonomyOpen, setAutonomyOpen] = useState(false);
   const [autonomyInitialTab, setAutonomyInitialTab] = useState<AutonomyTabKey>('autonomy');
   const [authOpen, setAuthOpen] = useState(false);
+  const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
   const [virtualCardModal, setVirtualCardModal] = useState<SingleUseVirtualCard | null>(null);
 
-  // Wave 2/3 Ecosystem State (Auth, MCP Hub, Proactive Sentinel, Routines, AI Autonomy)
+  // Wave 2/3 Ecosystem State (Auth, Connected Apps, Proactive Sentinel, Routines, AI Autonomy)
   const [authStatus, setAuthStatus] = useState<AuthStatusResponse | null>(null);
   const [mcpServers, setMcpServers] = useState<McpServerDto[]>([]);
   const [proactivePulses, setProactivePulses] = useState<ProactivePulseDto[]>([]);
   const [proactiveRoutines, setProactiveRoutines] = useState<ProactiveRoutineDto[]>(
-    () => structuredClone(DEFAULT_PROACTIVE_ROUTINES)
+    () =>
+      initialPersisted.routines && initialPersisted.routines.length > 0
+        ? initialPersisted.routines
+        : structuredClone(DEFAULT_PROACTIVE_ROUTINES)
   );
-  const [autonomyPolicy, setAutonomyPolicy] = useState<AutonomyPolicyDto>(DEFAULT_AUTONOMY_POLICY);
+  const [autonomyPolicy, setAutonomyPolicy] = useState<AutonomyPolicyDto>(
+    () => initialPersisted.autonomyPolicy ?? DEFAULT_AUTONOMY_POLICY
+  );
   const [pendingPermissions, setPendingPermissions] = useState<PermissionRequestDto[]>([]);
   const [aiAuditLog, setAiAuditLog] = useState<AuditLogEntryDto[]>([]);
   const [busyPulseId, setBusyPulseId] = useState<string | null>(null);
@@ -247,20 +317,79 @@ const LiquidOsShell: React.FC = () => {
     return () => mq.removeEventListener('change', handleMediaChange);
   }, []);
 
+  // Global Cmd+K / Ctrl+K Spotlight Command Palette shortcut
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        tactileFeedback.playTap('light');
+        setCommandPaletteOpen((prev) => !prev);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
+  // Persist user preferences & state slices cleanly into localStorage
+  useEffect(() => {
+    savePersistedPatch({ layoutMode });
+  }, [layoutMode]);
+
+  useEffect(() => {
+    savePersistedPatch({ activeDeckIndex: deckIndex });
+  }, [deckIndex]);
+
+  useEffect(() => {
+    savePersistedPatch({ pinnedCards });
+  }, [pinnedCards]);
+
+  useEffect(() => {
+    savePersistedPatch({ recentCards: recentCards.slice(0, 12) });
+  }, [recentCards]);
+
+  useEffect(() => {
+    savePersistedPatch({ routines: proactiveRoutines });
+  }, [proactiveRoutines]);
+
+  useEffect(() => {
+    savePersistedPatch({ autonomyPolicy });
+  }, [autonomyPolicy]);
+
   const isPanoramic = layoutMode === 'wide' && isDesktopWideCapable;
+
+  const refreshSpendingAnalytics = useCallback(async (vault?: VaultPayData) => {
+    const res = await apiSpendingAnalytics(vault);
+    setSpendingAnalytics(res.data);
+  }, []);
+
+  const persistVaultState = useCallback(
+    (nextDeck: MasterDeckState) => {
+      savePersistedPatch({ vaultOverrides: extractVaultOverrides(nextDeck.vault_pay) });
+      void refreshSpendingAnalytics(nextDeck.vault_pay);
+    },
+    [refreshSpendingAnalytics]
+  );
 
   const recordRecentCard = useCallback((card: CardSchema, tier: string, latencyMs: number) => {
     const openedAtLabel = new Date().toLocaleTimeString('fr-FR', {
       hour: '2-digit',
       minute: '2-digit',
     });
+    const entry: StoredCardEntry = {
+      id: `rec-${card.card_id}-${Date.now()}`,
+      card,
+      tier,
+      latencyMs,
+      openedAtLabel,
+      savedAtIso: new Date().toISOString(),
+    };
     setRecentCards((prev) => {
       const filtered = prev.filter(
-        (entry) =>
-          entry.card.card_id !== card.card_id &&
-          entry.card.title.toLowerCase() !== card.title.toLowerCase()
+        (existing) =>
+          existing.card.card_id !== card.card_id &&
+          existing.card.title.toLowerCase() !== card.title.toLowerCase()
       );
-      return [{ card, tier, latencyMs, openedAtLabel }, ...filtered].slice(0, 6);
+      return [entry, ...filtered].slice(0, 12);
     });
   }, []);
 
@@ -288,6 +417,43 @@ const LiquidOsShell: React.FC = () => {
       undoAuditId ? 5200 : 2800
     );
   }, []);
+
+  const handleTogglePinCard = useCallback(
+    (card: CardSchema, tier: string, latencyMs: number) => {
+      setPinnedCards((prev) => {
+        const exists = prev.some((p) => p.card.card_id === card.card_id);
+        if (exists) {
+          pushToast('Carte retirée des favoris');
+          return prev.filter((p) => p.card.card_id !== card.card_id);
+        }
+        const openedAtLabel = new Date().toLocaleTimeString('fr-FR', {
+          hour: '2-digit',
+          minute: '2-digit',
+        });
+        const newEntry: StoredCardEntry = {
+          id: `pin-${card.card_id}`,
+          card,
+          tier,
+          latencyMs,
+          openedAtLabel,
+          savedAtIso: new Date().toISOString(),
+          pinned: true,
+        };
+        void apiSaveCardSnapshot(card, true);
+        pushToast('Carte épinglée dans vos favoris');
+        return [newEntry, ...prev].slice(0, 24);
+      });
+    },
+    [pushToast]
+  );
+
+  const handleRemovePinned = useCallback(
+    (cardId: number) => {
+      setPinnedCards((prev) => prev.filter((p) => p.card.card_id !== cardId));
+      pushToast('Carte retirée des favoris');
+    },
+    [pushToast]
+  );
 
   const applyProactiveSnapshot = useCallback((snap: ProactiveSnapshotResponse) => {
     setProactivePulses(snap.proactive_pulses ?? []);
@@ -331,7 +497,7 @@ const LiquidOsShell: React.FC = () => {
     setLedger(res.data);
   }, []);
 
-  // Connect Multiplexed Live WebSocket /ws/lcbp & Bootstrap Master Deck + Wave 2/3 Ecosystem
+  // Connect Multiplexed Live WebSocket /ws/lcbp & Bootstrap Master Deck + v0.5.0 Health & Analytics
   useEffect(() => {
     let mounted = true;
 
@@ -344,9 +510,20 @@ const LiquidOsShell: React.FC = () => {
     liquidWs.connect();
 
     const init = async () => {
-      const boot = await apiBootstrap();
+      const [boot, health] = await Promise.all([apiBootstrap(), apiHealth()]);
       if (!mounted) return;
-      setMasterDeck(boot.data.master_deck);
+
+      const persisted = loadPersistedState();
+      const hydratedDeck: MasterDeckState = boot.live
+        ? boot.data.master_deck
+        : {
+            ...boot.data.master_deck,
+            vault_pay: applyVaultOverrides(boot.data.master_deck.vault_pay, persisted.vaultOverrides),
+          };
+
+      setMasterDeck(hydratedDeck);
+      void refreshSpendingAnalytics(hydratedDeck.vault_pay);
+
       if (boot.data.user_preferences) {
         setUserPreferences(boot.data.user_preferences);
       }
@@ -359,9 +536,9 @@ const LiquidOsShell: React.FC = () => {
       if (boot.data.proactive_pulses) {
         setProactivePulses(boot.data.proactive_pulses);
       }
-      if (boot.data.proactive_routines && boot.data.proactive_routines.length > 0) {
+      if (boot.live && boot.data.proactive_routines && boot.data.proactive_routines.length > 0) {
         setProactiveRoutines(boot.data.proactive_routines);
-      } else {
+      } else if (boot.live) {
         void apiRoutinesList()
           .then((rtRes) => {
             if (mounted && rtRes.data.routines?.length > 0) {
@@ -369,24 +546,26 @@ const LiquidOsShell: React.FC = () => {
             }
           })
           .catch(() => {
-            // Keep seeded consumer routines
+            // Keep persisted/seeded consumer routines
           });
       }
-      if (boot.data.recent_cards && boot.data.recent_cards.length > 0) {
+      if (boot.data.recent_cards && boot.data.recent_cards.length > 0 && (persisted.recentCards?.length ?? 0) === 0) {
         const nowLabel = new Date().toLocaleTimeString('fr-FR', {
           hour: '2-digit',
           minute: '2-digit',
         });
         setRecentCards(
-          boot.data.recent_cards.slice(0, 6).map((card) => ({
+          boot.data.recent_cards.slice(0, 6).map((card, idx) => ({
+            id: `boot-${card.card_id}-${idx}`,
             card,
             tier: 'En direct',
             latencyMs: 14,
             openedAtLabel: nowLabel,
+            savedAtIso: new Date().toISOString(),
           }))
         );
       }
-      if (boot.data.autonomy_policy) {
+      if (boot.live && boot.data.autonomy_policy) {
         setAutonomyPolicy(boot.data.autonomy_policy);
       }
       if (boot.data.pending_permissions) {
@@ -396,7 +575,7 @@ const LiquidOsShell: React.FC = () => {
         setAiAuditLog(boot.data.ai_audit_log);
       }
       setDevicePubkeyHex(boot.data.device_pubkey_hex);
-      setGatewayLive(boot.live);
+      setGatewayLive(boot.live || health.live);
       void refreshLedger();
     };
     void init();
@@ -409,7 +588,7 @@ const LiquidOsShell: React.FC = () => {
       unsubFrames();
       unsubStatus();
     };
-  }, [pushFrame, refreshLedger]);
+  }, [pushFrame, refreshLedger, refreshSpendingAnalytics]);
 
   const handleChangeDeckIndex = useCallback((nextIdx: number) => {
     setDeckIndex((prev) => {
@@ -525,7 +704,7 @@ const LiquidOsShell: React.FC = () => {
     [openEphemeralCard, pushFrame]
   );
 
-  // Execute verified 800 ms hold-to-pay
+  // Execute verified 800 ms hold-to-pay (uses /api/v1/ledger/transfer for P2P transfers, /api/v1/pay/execute for merchants)
   const handleExecutePayment = useCallback(
     async (params: {
       challenge_id: string;
@@ -535,9 +714,36 @@ const LiquidOsShell: React.FC = () => {
       amount_minor: number;
       currency: string;
     }): Promise<PaymentReceipt | null> => {
+      if (params.challenge_id.startsWith('chg-p2p-')) {
+        const trf = await apiLedgerTransfer({
+          recipient_name: params.merchant_name,
+          amount_minor: params.amount_minor,
+          currency: params.currency,
+          idempotency_key: params.idempotency_key,
+          category: 'Transfert',
+        });
+        setGatewayLive((prev) => prev || trf.live);
+        setMasterDeck(trf.data.master_deck);
+        persistVaultState(trf.data.master_deck);
+        void refreshLedger();
+        pushToast(`Transfert vers ${trf.data.recipient_name} confirmé`);
+        return {
+          receipt_id: trf.data.transfer_id,
+          challenge_id: params.challenge_id,
+          merchant_name: trf.data.recipient_name,
+          amount_minor: trf.data.amount_minor,
+          currency: trf.data.currency,
+          signature_hex: trf.data.signature_hex || trf.data.receipt_hash,
+          device_pubkey_hex: trf.data.device_pubkey_hex,
+          settled_at: trf.data.settled_at,
+          journal_entry_id: trf.data.journal_entry_id,
+        };
+      }
+
       const res = await apiExecutePayment(params);
-      setGatewayLive(res.live);
+      setGatewayLive((prev) => prev || res.live);
       setMasterDeck(res.data.master_deck);
+      persistVaultState(res.data.master_deck);
       void refreshLedger();
 
       if (res.data.lcbp_close_frame_hex) {
@@ -555,7 +761,7 @@ const LiquidOsShell: React.FC = () => {
       pushToast(`Reçu ${res.data.receipt.merchant_name} ajouté dans Argent`);
       return res.data.receipt;
     },
-    [pushFrame, pushToast, refreshLedger]
+    [persistVaultState, pushFrame, pushToast, refreshLedger]
   );
 
   // Quick Pay P2P Transfer -> Issues real server-attested TX_CHALLENGE & opens VerifiedPayTrigger card
@@ -564,7 +770,7 @@ const LiquidOsShell: React.FC = () => {
       setIntentBusy(true);
       try {
         const res = await apiCreateP2pChallenge(recipient, amountMinor, memo);
-        setGatewayLive(res.live);
+        setGatewayLive((prev) => prev || res.live);
         openEphemeralCard({
           card: res.data.card,
           tier: 'Tier 0 • Local',
@@ -590,8 +796,9 @@ const LiquidOsShell: React.FC = () => {
   const handleControlSubscription = useCallback(
     async (subId: string, status: 'active' | 'frozen' | 'capped', limitMinor?: number) => {
       const res = await apiControlSubscription(subId, status, limitMinor);
-      setGatewayLive(res.live);
+      setGatewayLive((prev) => prev || res.live);
       setMasterDeck(res.data.master_deck);
+      persistVaultState(res.data.master_deck);
       pushToast(
         status === 'frozen'
           ? 'Carte dédiée gelée instantanément'
@@ -600,7 +807,7 @@ const LiquidOsShell: React.FC = () => {
           : 'Abonnement réactivé'
       );
     },
-    [pushToast]
+    [persistVaultState, pushToast]
   );
 
   const handleTimelineAction = useCallback(
@@ -667,15 +874,23 @@ const LiquidOsShell: React.FC = () => {
     [pushToast]
   );
 
+  const handleShareCard = useCallback(
+    async (card: CardSchema) => {
+      const isPinned = pinnedCards.some((p) => p.card.card_id === card.card_id);
+      const res = await apiShareCard(card, isPinned);
+      setGatewayLive((prev) => prev || res.live);
+      const fullUrl = `${window.location.origin}${res.data.share_url}`;
+      void navigator.clipboard?.writeText(fullUrl).catch(() => {});
+      pushToast('Lien de partage copié');
+      return res.data;
+    },
+    [pinnedCards, pushToast]
+  );
+
   const handleShareActiveCard = useCallback(async () => {
     if (!ephemeral) return null;
-    const res = await apiShareCard(ephemeral.card);
-    setGatewayLive(res.live);
-    const fullUrl = `${window.location.origin}${res.data.share_url}`;
-    void navigator.clipboard?.writeText(fullUrl).catch(() => {});
-    pushToast('Lien de partage copié');
-    return res.data;
-  }, [ephemeral, pushToast]);
+    return handleShareCard(ephemeral.card);
+  }, [ephemeral, handleShareCard]);
 
   // Submit telegraphic intent OR execute structured ActionChip / AlertBanner commands
   const handleRunIntent = useCallback(
@@ -1411,6 +1626,11 @@ const LiquidOsShell: React.FC = () => {
     ]
   );
 
+  const isActiveEphemeralPinned = useMemo(
+    () => (ephemeral ? pinnedCards.some((p) => p.card.card_id === ephemeral.card.card_id) : false),
+    [ephemeral, pinnedCards]
+  );
+
   return (
     <div
       className={`os-stage ${drawerOpen ? 'os-stage--drawer-open' : ''}`}
@@ -1443,6 +1663,40 @@ const LiquidOsShell: React.FC = () => {
               </div>
 
               <div className="os-header-right">
+                <button
+                  type="button"
+                  id="btn-open-cmdk"
+                  className="os-cmdk-trigger"
+                  onClick={() => {
+                    tactileFeedback.playTap('light');
+                    setCommandPaletteOpen(true);
+                  }}
+                  title="Palette de commandes rapides (⌘K)"
+                  aria-label="Ouvrir la palette de commandes rapides"
+                >
+                  <Command size={11} />
+                  <kbd>⌘K</kbd>
+                </button>
+
+                <button
+                  type="button"
+                  id="btn-open-history"
+                  className={`os-header-icon-btn ${historyOpen ? 'os-header-icon-btn--active' : ''}`}
+                  onClick={() => {
+                    tactileFeedback.playTap('light');
+                    setHistoryOpen(true);
+                  }}
+                  title="Cartes épinglées et historique"
+                  aria-label="Cartes épinglées et historique"
+                >
+                  <Bookmark size={14} />
+                  {pinnedCards.length > 0 && (
+                    <span className="os-header-badge" aria-hidden="true">
+                      {pinnedCards.length}
+                    </span>
+                  )}
+                </button>
+
                 <button
                   type="button"
                   id="btn-open-apps"
@@ -1521,6 +1775,7 @@ const LiquidOsShell: React.FC = () => {
               {masterDeck ? (
                 <MasterDeck
                   deck={masterDeck}
+                  spendingAnalytics={spendingAnalytics}
                   activeIndex={deckIndex}
                   onChangeIndex={handleChangeDeckIndex}
                   onControlSubscription={handleControlSubscription}
@@ -1535,6 +1790,7 @@ const LiquidOsShell: React.FC = () => {
                   }
                   onCreateVirtualCard={handleCreateVirtualCard}
                   onSplitTransaction={handleSplitTransaction}
+                  onNotifyToast={(msg) => pushToast(msg)}
                   disableKeyboard={Boolean(
                     (!isPanoramic && ephemeral) ||
                       visionOpen ||
@@ -1544,6 +1800,8 @@ const LiquidOsShell: React.FC = () => {
                       autonomyOpen ||
                       authOpen ||
                       quickPayOpen ||
+                      commandPaletteOpen ||
+                      historyOpen ||
                       drawerOpen
                   )}
                 />
@@ -1570,6 +1828,9 @@ const LiquidOsShell: React.FC = () => {
                   latencyMs={ephemeral.latencyMs}
                   streaming={ephemeral.streaming}
                   mutating={mutating}
+                  isPinned={isActiveEphemeralPinned}
+                  onTogglePin={handleTogglePinCard}
+                  onShareCard={handleShareActiveCard}
                   onResolvePermission={handleResolvePermission}
                   onMutateVoice={handleMutateVoice}
                   onDissolve={() => setEphemeral(null)}
@@ -1608,6 +1869,7 @@ const LiquidOsShell: React.FC = () => {
             <OmniInputBar
               busy={intentBusy}
               recentCards={recentCards}
+              pinnedCount={pinnedCards.length}
               showRecentInBar={!isPanoramic && !ephemeral}
               onOpenRecentCard={(entry) =>
                 openEphemeralCard({
@@ -1616,6 +1878,8 @@ const LiquidOsShell: React.FC = () => {
                   latencyMs: entry.latencyMs,
                 })
               }
+              onOpenHistory={() => setHistoryOpen(true)}
+              onOpenRoutines={() => handleOpenAutonomy('routines')}
               onSubmitIntent={(cmd) => void handleRunIntent(cmd)}
               onOpenVision={() => setVisionOpen(true)}
             />
@@ -1636,6 +1900,9 @@ const LiquidOsShell: React.FC = () => {
                   latencyMs={ephemeral.latencyMs}
                   streaming={ephemeral.streaming}
                   mutating={mutating}
+                  isPinned={isActiveEphemeralPinned}
+                  onTogglePin={handleTogglePinCard}
+                  onShareCard={handleShareActiveCard}
                   onResolvePermission={handleResolvePermission}
                   onMutateVoice={handleMutateVoice}
                   onDissolve={() => setEphemeral(null)}
@@ -1644,6 +1911,7 @@ const LiquidOsShell: React.FC = () => {
               ) : (
                 <PanoramicAmbientCanvas
                   recentCards={recentCards}
+                  pinnedCards={pinnedCards}
                   routines={proactiveRoutines}
                   clockLabel={clockLabel}
                   locationLabel={headerLocationLabel}
@@ -1657,6 +1925,8 @@ const LiquidOsShell: React.FC = () => {
                   onRunIntent={(cmd) => void handleRunIntent(cmd)}
                   onOpenVision={() => setVisionOpen(true)}
                   onOpenRoutines={() => handleOpenAutonomy('routines')}
+                  onOpenCommandPalette={() => setCommandPaletteOpen(true)}
+                  onOpenHistory={() => setHistoryOpen(true)}
                 />
               )}
             </aside>
@@ -1701,7 +1971,7 @@ const LiquidOsShell: React.FC = () => {
           isLiveBackend={isLive}
         />
 
-        {/* Connected Apps Hub Sheet (Universal MCP Connector Marketplace) */}
+        {/* Connected Apps Hub Sheet */}
         <ConnectedAppsSheet
           open={connectedAppsOpen}
           onClose={() => setConnectedAppsOpen(false)}
@@ -1748,6 +2018,26 @@ const LiquidOsShell: React.FC = () => {
           onLogout={handleAuthLogout}
         />
 
+        {/* Card History & Pinned Favorites Drawer */}
+        <CardHistorySheet
+          open={historyOpen}
+          recentCards={recentCards}
+          pinnedCards={pinnedCards}
+          onClose={() => setHistoryOpen(false)}
+          onOpenCard={(entry) =>
+            openEphemeralCard({
+              card: entry.card,
+              tier: entry.tier,
+              latencyMs: entry.latencyMs,
+            })
+          }
+          onTogglePin={handleTogglePinCard}
+          onShareEntry={async (card) => {
+            await handleShareCard(card);
+          }}
+          onRemovePinned={handleRemovePinned}
+        />
+
         {/* Single-Use Virtual Card Modal (for ActionChip-issued cards) */}
         {virtualCardModal && (
           <VirtualCardModal card={virtualCardModal} onClose={() => setVirtualCardModal(null)} />
@@ -1767,6 +2057,21 @@ const LiquidOsShell: React.FC = () => {
           />
         )}
       </main>
+
+      {/* Spotlight Keyboard Command Palette (⌘K / Ctrl+K) */}
+      <CommandPalette
+        open={commandPaletteOpen}
+        isWide={layoutMode === 'wide'}
+        pinnedCount={pinnedCards.length}
+        onClose={() => setCommandPaletteOpen(false)}
+        onSelectPillar={handleChangeDeckIndex}
+        onRunIntent={(cmd) => void handleRunIntent(cmd)}
+        onToggleLayout={handleToggleLayout}
+        onOpenQuickPay={() => setQuickPayOpen(true)}
+        onOpenVision={() => setVisionOpen(true)}
+        onOpenRoutines={() => handleOpenAutonomy('routines')}
+        onOpenHistory={() => setHistoryOpen(true)}
+      />
 
       {/* Advanced Technical Diagnostic Drawer — Mounted ONLY when requested from ProfileSettingsSheet */}
       {drawerOpen && (

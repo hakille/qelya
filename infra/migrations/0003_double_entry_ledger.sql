@@ -1,5 +1,5 @@
 -- =============================================================================
--- Liquid Cards OS — PostgreSQL 16 Production Migration 0003
+-- Qelya v0.5.0 — PostgreSQL 16 Production Migration 0003
 -- Double-Entry Financial Ledger, Deferred Balance Trigger, Idempotency Keys,
 -- Zero-Trust TX_CHALLENGE, Virtual Cards & Subscription Kill-Switch
 -- =============================================================================
@@ -65,7 +65,7 @@ CREATE TABLE tx_challenges (
     amount_minor        BIGINT NOT NULL CHECK (amount_minor > 0),
     currency            CHAR(3) NOT NULL CHECK (currency ~ '^[A-Z]{3}$'),
     recipient_ref       TEXT NOT NULL,
-    min_hold_ms         INTEGER NOT NULL DEFAULT 1500 CHECK (min_hold_ms >= 0),
+    min_hold_ms         INTEGER NOT NULL DEFAULT 800 CHECK (min_hold_ms >= 0),
     verified_hold_ms    INTEGER,
     signature_ed25519   BYTEA CHECK (signature_ed25519 IS NULL OR octet_length(signature_ed25519) = 64),
     status              TEXT NOT NULL DEFAULT 'pending'

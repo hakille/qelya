@@ -6,6 +6,7 @@ import type {
   RadarMerchant,
   RecentTransaction,
   SingleUseVirtualCard,
+  SpendingAnalyticsResponse,
   VaultPayData,
 } from '../../lib/types';
 import { VaultPayCard } from './VaultPayCard';
@@ -21,6 +22,7 @@ export interface TimelineAddEventPayload {
 
 export interface MasterDeckProps {
   deck: MasterDeckState;
+  spendingAnalytics?: SpendingAnalyticsResponse | null;
   activeIndex: number;
   onChangeIndex: (index: number) => void;
   onControlSubscription: (
@@ -36,7 +38,6 @@ export interface MasterDeckProps {
   ): Promise<void>;
   onToggleProject: (projectId: string) => void | Promise<void>;
   onSelectRadarMerchant?: (merchant: RadarMerchant) => void;
-  // Enhanced consumer product callbacks (safely optional)
   onAddProject?: (payload: NewProjectPayload) => void | Promise<void>;
   onTriggerIntent?: (command: string) => void;
   onQuickPayP2P?: (recipient: string, amountMinor: number, memo?: string) => void;
@@ -46,11 +47,13 @@ export interface MasterDeckProps {
     currency: string
   ) => Promise<SingleUseVirtualCard | null>;
   onSplitTransaction?: (tx: RecentTransaction) => void;
+  onNotifyToast?: (message: string) => void;
   disableKeyboard?: boolean;
 }
 
 interface VaultPayForwardProps {
   data: VaultPayData;
+  spendingAnalytics?: SpendingAnalyticsResponse | null;
   onControlSubscription: (
     subId: string,
     status: 'active' | 'frozen' | 'capped',
@@ -65,6 +68,7 @@ interface VaultPayForwardProps {
   ) => Promise<SingleUseVirtualCard | null>;
   onSplitTransaction?: (tx: RecentTransaction) => void;
   onTriggerIntent?: (command: string) => void;
+  onNotifyToast?: (message: string) => void;
 }
 
 interface LivingTimelineForwardProps {
@@ -81,14 +85,15 @@ const VaultPaySlot = VaultPayCard as unknown as React.ComponentType<VaultPayForw
 const LivingTimelineSlot = LivingTimelineCard as unknown as React.ComponentType<LivingTimelineForwardProps>;
 
 const DECK_TABS = [
-  { id: 'argent', label: 'Argent', Icon: Wallet },
-  { id: 'temps', label: 'Temps', Icon: Clock },
-  { id: 'projets', label: 'Projets', Icon: CheckCircle2 },
-  { id: 'autour', label: 'Autour', Icon: Compass },
+  { id: 'argent', label: 'Argent', Icon: Wallet, accent: '#10B981', border: 'rgba(16, 185, 129, 0.44)', bg: 'rgba(16, 185, 129, 0.14)' },
+  { id: 'temps', label: 'Temps', Icon: Clock, accent: '#06B6D4', border: 'rgba(6, 182, 212, 0.44)', bg: 'rgba(6, 182, 212, 0.14)' },
+  { id: 'projets', label: 'Projets', Icon: CheckCircle2, accent: '#8B5CF6', border: 'rgba(139, 92, 246, 0.46)', bg: 'rgba(139, 92, 246, 0.15)' },
+  { id: 'autour', label: 'Autour', Icon: Compass, accent: '#F59E0B', border: 'rgba(245, 158, 11, 0.44)', bg: 'rgba(245, 158, 11, 0.14)' },
 ] as const;
 
 export const MasterDeck: React.FC<MasterDeckProps> = ({
   deck,
+  spendingAnalytics,
   activeIndex,
   onChangeIndex,
   onControlSubscription,
@@ -101,6 +106,7 @@ export const MasterDeck: React.FC<MasterDeckProps> = ({
   onQuickPayP2P,
   onCreateVirtualCard,
   onSplitTransaction,
+  onNotifyToast,
   disableKeyboard = false,
 }) => {
   const [dragOffsetX, setDragOffsetX] = useState(0);
@@ -216,7 +222,7 @@ export const MasterDeck: React.FC<MasterDeckProps> = ({
             border: '1px solid #26324D',
           }}
         >
-          {DECK_TABS.map(({ id, label, Icon }, idx) => {
+          {DECK_TABS.map(({ id, label, Icon, accent, border, bg }, idx) => {
             const active = idx === activeIndex;
             return (
               <button
@@ -238,14 +244,14 @@ export const MasterDeck: React.FC<MasterDeckProps> = ({
                   fontWeight: 600,
                   letterSpacing: '-0.01em',
                   cursor: 'pointer',
-                  background: active ? '#1B2742' : 'transparent',
-                  border: `1px solid ${active ? 'rgba(59, 130, 246, 0.42)' : 'transparent'}`,
+                  background: active ? bg : 'transparent',
+                  border: `1px solid ${active ? border : 'transparent'}`,
                   color: active ? '#F8FAFC' : '#94A3B8',
-                  boxShadow: active ? '0 2px 10px rgba(2, 6, 18, 0.4)' : 'none',
-                  transition: 'all 180ms cubic-bezier(0.22, 1, 0.36, 1)',
+                  boxShadow: active ? `0 2px 12px ${bg}, inset 0 1px 0 rgba(248, 250, 252, 0.08)` : 'none',
+                  transition: 'all 220ms cubic-bezier(0.22, 1, 0.36, 1)',
                 }}
               >
-                <Icon size={13} color={active ? '#3B82F6' : 'currentColor'} />
+                <Icon size={13} color={active ? accent : 'currentColor'} />
                 <span>{label}</span>
               </button>
             );
@@ -270,12 +276,14 @@ export const MasterDeck: React.FC<MasterDeckProps> = ({
           <div className="master-slide">
             <VaultPaySlot
               data={deck.vault_pay}
+              spendingAnalytics={spendingAnalytics}
               onControlSubscription={onControlSubscription}
               onOpenQuickPay={onOpenQuickPay}
               onQuickPayP2P={onQuickPayP2P}
               onCreateVirtualCard={onCreateVirtualCard}
               onSplitTransaction={onSplitTransaction}
               onTriggerIntent={onTriggerIntent}
+              onNotifyToast={onNotifyToast}
             />
           </div>
 

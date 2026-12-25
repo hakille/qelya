@@ -1,27 +1,37 @@
 # =============================================================================
-# Liquid Cards OS — Kubernetes Production Manifests (Regional Edge Cell)
-# Includes: Deployment, HTTP/WS & QUIC/HTTP3 UDP Services, PDB, HPA (3..50)
+# Qelya v0.5.0 — Kubernetes Production Manifests (Regional Edge Cell)
+# Includes: Namespace, ServiceAccount, ConfigMap, Hardened Deployment,
+# HTTP/WS & QUIC/HTTP3 UDP LoadBalancers, PDB, and HPA (3..50 Replicas)
 # =============================================================================
 apiVersion: v1
 kind: Namespace
 metadata:
-  name: liquid-os
+  name: qelya
   labels:
-    app.kubernetes.io/part-of: liquid-cards-os
+    app.kubernetes.io/part-of: qelya
+    app.kubernetes.io/version: "0.5.0"
     pod-security.kubernetes.io/enforce: restricted
 ---
 apiVersion: v1
 kind: ServiceAccount
 metadata:
-  name: liquid-gateway
-  namespace: liquid-os
+  name: qelya-gateway
+  namespace: qelya
+  labels:
+    app.kubernetes.io/name: qelya-gateway
+    app.kubernetes.io/part-of: qelya
+    app.kubernetes.io/version: "0.5.0"
 automountServiceAccountToken: false
 ---
 apiVersion: v1
 kind: ConfigMap
 metadata:
-  name: liquid-gateway-config
-  namespace: liquid-os
+  name: qelya-gateway-config
+  namespace: qelya
+  labels:
+    app.kubernetes.io/name: qelya-gateway
+    app.kubernetes.io/part-of: qelya
+    app.kubernetes.io/version: "0.5.0"
 data:
   LIQUID_BIND_HOST: "0.0.0.0"
   LIQUID_HTTP_PORT: "8080"
@@ -33,12 +43,13 @@ data:
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: liquid-gateway
-  namespace: liquid-os
+  name: qelya-gateway
+  namespace: qelya
   labels:
-    app.kubernetes.io/name: liquid-gateway
+    app.kubernetes.io/name: qelya-gateway
     app.kubernetes.io/component: edge-gateway
-    app.kubernetes.io/part-of: liquid-cards-os
+    app.kubernetes.io/part-of: qelya
+    app.kubernetes.io/version: "0.5.0"
 spec:
   replicas: 3
   revisionHistoryLimit: 5
@@ -49,18 +60,20 @@ spec:
       maxSurge: 25%
   selector:
     matchLabels:
-      app.kubernetes.io/name: liquid-gateway
+      app.kubernetes.io/name: qelya-gateway
   template:
     metadata:
       labels:
-        app.kubernetes.io/name: liquid-gateway
+        app.kubernetes.io/name: qelya-gateway
         app.kubernetes.io/component: edge-gateway
+        app.kubernetes.io/part-of: qelya
+        app.kubernetes.io/version: "0.5.0"
       annotations:
         prometheus.io/scrape: "true"
         prometheus.io/port: "8080"
-        prometheus.io/path: "/api/v1/health"
+        prometheus.io/path: "/api/v1/metrics"
     spec:
-      serviceAccountName: liquid-gateway
+      serviceAccountName: qelya-gateway
       terminationGracePeriodSeconds: 30
       securityContext:
         runAsNonRoot: true
@@ -75,10 +88,10 @@ spec:
           whenUnsatisfiable: DoNotSchedule
           labelSelector:
             matchLabels:
-              app.kubernetes.io/name: liquid-gateway
+              app.kubernetes.io/name: qelya-gateway
       containers:
-        - name: liquid-gateway
-          image: ghcr.io/liquid-cards-os/liquid-gateway:2.0.0
+        - name: qelya-gateway
+          image: ghcr.io/hakille/qelya-gateway:0.5.0
           imagePullPolicy: IfNotPresent
           ports:
             - name: http-ws
@@ -89,22 +102,22 @@ spec:
               protocol: UDP
           envFrom:
             - configMapRef:
-                name: liquid-gateway-config
+                name: qelya-gateway-config
           env:
             - name: DATABASE_URL
               valueFrom:
                 secretKeyRef:
-                  name: liquid-gateway-secrets
+                  name: qelya-gateway-secrets
                   key: database_url
             - name: REDIS_URL
               valueFrom:
                 secretKeyRef:
-                  name: liquid-gateway-secrets
+                  name: qelya-gateway-secrets
                   key: redis_url
             - name: LIQUID_JWT_SECRET
               valueFrom:
                 secretKeyRef:
-                  name: liquid-gateway-secrets
+                  name: qelya-gateway-secrets
                   key: jwt_secret
           resources:
             requests:
@@ -152,15 +165,21 @@ spec:
 apiVersion: v1
 kind: Service
 metadata:
-  name: liquid-gateway-http
-  namespace: liquid-os
+  name: qelya-gateway-http
+  namespace: qelya
   labels:
-    app.kubernetes.io/name: liquid-gateway
+    app.kubernetes.io/name: qelya-gateway
+    app.kubernetes.io/part-of: qelya
+    app.kubernetes.io/version: "0.5.0"
+  annotations:
+    prometheus.io/scrape: "true"
+    prometheus.io/port: "8080"
+    prometheus.io/path: "/api/v1/metrics"
 spec:
   type: LoadBalancer
   externalTrafficPolicy: Local
   selector:
-    app.kubernetes.io/name: liquid-gateway
+    app.kubernetes.io/name: qelya-gateway
   ports:
     - name: https-ws
       port: 443
@@ -174,16 +193,18 @@ spec:
 apiVersion: v1
 kind: Service
 metadata:
-  name: liquid-gateway-quic
-  namespace: liquid-os
+  name: qelya-gateway-quic
+  namespace: qelya
   labels:
-    app.kubernetes.io/name: liquid-gateway
+    app.kubernetes.io/name: qelya-gateway
+    app.kubernetes.io/part-of: qelya
+    app.kubernetes.io/version: "0.5.0"
     transport: quic-http3
 spec:
   type: LoadBalancer
   externalTrafficPolicy: Local
   selector:
-    app.kubernetes.io/name: liquid-gateway
+    app.kubernetes.io/name: qelya-gateway
   ports:
     - name: quic-http3
       port: 443
@@ -197,24 +218,30 @@ spec:
 apiVersion: policy/v1
 kind: PodDisruptionBudget
 metadata:
-  name: liquid-gateway-pdb
-  namespace: liquid-os
+  name: qelya-gateway-pdb
+  namespace: qelya
+  labels:
+    app.kubernetes.io/name: qelya-gateway
+    app.kubernetes.io/part-of: qelya
 spec:
   minAvailable: 2
   selector:
     matchLabels:
-      app.kubernetes.io/name: liquid-gateway
+      app.kubernetes.io/name: qelya-gateway
 ---
 apiVersion: autoscaling/v2
 kind: HorizontalPodAutoscaler
 metadata:
-  name: liquid-gateway-hpa
-  namespace: liquid-os
+  name: qelya-gateway-hpa
+  namespace: qelya
+  labels:
+    app.kubernetes.io/name: qelya-gateway
+    app.kubernetes.io/part-of: qelya
 spec:
   scaleTargetRef:
     apiVersion: apps/v1
     kind: Deployment
-    name: liquid-gateway
+    name: qelya-gateway
   minReplicas: 3
   maxReplicas: 50
   behavior:

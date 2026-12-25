@@ -8,6 +8,7 @@
 pub mod compiler;
 pub mod connectors;
 pub mod hub;
+pub mod live;
 pub mod protocol;
 
 pub use crate::compiler::McpUiCompiler;
@@ -16,6 +17,11 @@ pub use crate::connectors::{
     SERVER_TRAVEL_FLIGHTS, SERVER_WEATHER_GLOBAL,
 };
 pub use crate::hub::McpHub;
+pub use crate::live::{
+    fetch_frankfurter_fx_from_url, fetch_live_weather_from_endpoints, fetch_live_weather_open_meteo,
+    fetch_live_wikipedia_fr, fetch_live_wikipedia_from_base, get_fx_rates, FxRatesSnapshot,
+    LIVE_HTTP_TIMEOUT, SUPPORTED_FX_CODES, XOF_PER_EUR_FIXED,
+};
 pub use crate::protocol::{
     JsonRpcError, JsonRpcId, JsonRpcRequest, JsonRpcResponse, McpCallOutput, McpError,
     McpResourceSpec, McpServerInfo, McpToolAccess, McpToolSpec, JSONRPC_VERSION,
@@ -332,5 +338,168 @@ mod tests {
         CardValidator::validate(&custom_card).unwrap();
         assert!(matches!(custom_card.nodes[0], PrimitiveNode::KnowledgeCard(_)));
         assert!(matches!(custom_card.nodes[1], PrimitiveNode::DataTable(_)));
+    }
+
+    fn spawn_one_shot_http_server(status: &str, body: String, delay_ms: u64) -> String {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::thread;
+        use std::time::Duration;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let status = status.to_string();
+        thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut req_buf = [0u8; 1024];
+                let _ = stream.read(&mut req_buf);
+                if delay_ms > 0 {
+                    thread::sleep(Duration::from_millis(delay_ms));
+                }
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.flush();
+            }
+        });
+        format!("http://{addr}")
+    }
+
+    #[test]
+    fn live_connectors_parse_open_meteo_wikipedia_and_frankfurter_with_timeout_fallback() {
+        use std::time::Duration;
+
+        // 1. Frankfurter ECB FX mock server
+        let fx_base = spawn_one_shot_http_server(
+            "200 OK",
+            json!({
+                "amount": 1.0,
+                "base": "EUR",
+                "date": "2026-12-25",
+                "rates": {
+                    "USD": 1.0925,
+                    "GBP": 0.8350,
+                    "CHF": 0.9310,
+                    "JPY": 162.4,
+                    "CAD": 1.488
+                }
+            })
+            .to_string(),
+            0,
+        );
+        let fx = fetch_frankfurter_fx_from_url(&format!("{fx_base}/latest"), Duration::from_secs(2))
+            .expect("mock Frankfurter FX");
+        assert!(fx.live);
+        assert_eq!(fx.source, "frankfurter_ecb");
+        assert_eq!(fx.rates["EUR"], 1.0);
+        assert_eq!(fx.rates["USD"], 1.0925);
+        assert_eq!(fx.rates["XOF"], XOF_PER_EUR_FIXED);
+        for code in SUPPORTED_FX_CODES {
+            assert!(fx.rates.contains_key(*code), "missing FX code {code}");
+        }
+
+        // 2. Open-Meteo mock server (known city Paris skips geocoding hop)
+        let meteo_base = spawn_one_shot_http_server(
+            "200 OK",
+            json!({
+                "current": {
+                    "temperature_2m": 15.4,
+                    "apparent_temperature": 14.1,
+                    "relative_humidity_2m": 68,
+                    "wind_speed_10m": 18.2,
+                    "weather_code": 2
+                },
+                "hourly": {
+                    "time": ["2026-12-25T15:00", "2026-12-25T16:00", "2026-12-25T17:00"],
+                    "temperature_2m": [15.4, 14.8, 13.5],
+                    "precipitation_probability": [10, 20, 40]
+                },
+                "daily": {
+                    "weather_code": [2, 0, 61],
+                    "temperature_2m_max": [16.0, 14.0, 12.0],
+                    "temperature_2m_min": [8.0, 6.0, 7.0],
+                    "precipitation_probability_max": [25, 10, 80],
+                    "uv_index_max": [3.2, 4.0, 2.0]
+                }
+            })
+            .to_string(),
+            0,
+        );
+        let weather_json = fetch_live_weather_from_endpoints(
+            "Paris",
+            &format!("{meteo_base}/geo"),
+            &format!("{meteo_base}/forecast"),
+            Duration::from_secs(2),
+        )
+        .expect("mock Open-Meteo");
+        assert_eq!(weather_json["live"], true);
+        assert_eq!(weather_json["temp_c"], 15);
+        assert_eq!(weather_json["city"], "Paris");
+        let weather_card = McpUiCompiler::compile_to_card(
+            &McpCallOutput {
+                server_id: SERVER_WEATHER_GLOBAL.to_string(),
+                tool_name: "get_forecast".to_string(),
+                payload_json: weather_json,
+                duration_ms: 4,
+                source_label: "Open-Meteo Direct".to_string(),
+            },
+            701,
+        )
+        .unwrap();
+        CardValidator::validate(&weather_card).unwrap();
+
+        // 3. French Wikipedia REST mock server
+        let wiki_base = spawn_one_shot_http_server(
+            "200 OK",
+            json!({
+                "type": "standard",
+                "title": "Marie Curie",
+                "description": "physicienne et chimiste polonaise naturalisée française",
+                "extract": "Marie Skłodowska-Curie, née le 7 novembre 1867 à Varsovie et morte le 4 juillet 1934 à Passy, est une physicienne et chimiste polonaise, naturalisée française.",
+                "content_urls": {
+                    "desktop": { "page": "https://fr.wikipedia.org/wiki/Marie_Curie" }
+                }
+            })
+            .to_string(),
+            0,
+        );
+        let wiki_json = fetch_live_wikipedia_from_base(
+            "Qui est Marie Curie ?",
+            &wiki_base,
+            Duration::from_secs(2),
+        )
+        .expect("mock Wikipedia FR");
+        assert_eq!(wiki_json["entity_title"], "Marie Curie");
+        assert_eq!(wiki_json["live"], true);
+        let wiki_card = McpUiCompiler::compile_to_card(
+            &McpCallOutput {
+                server_id: SERVER_KNOWLEDGE_WIKI.to_string(),
+                tool_name: "lookup_entity".to_string(),
+                payload_json: wiki_json,
+                duration_ms: 5,
+                source_label: "Wikipédia FR".to_string(),
+            },
+            702,
+        )
+        .unwrap();
+        CardValidator::validate(&wiki_card).unwrap();
+
+        // 4. Strict timeout handling: stalled mock server fails cleanly within budget
+        let slow_base = spawn_one_shot_http_server("200 OK", "{}".to_string(), 400);
+        let err = fetch_frankfurter_fx_from_url(
+            &format!("{slow_base}/latest"),
+            Duration::from_millis(120),
+        );
+        assert!(err.is_err(), "stalled upstream must fail on timeout");
+
+        // 5. Default offline fallback in tests never touches network and returns all 7 FX rates
+        let hub = McpHub::new();
+        let fx_out = hub
+            .call_tool(SERVER_KNOWLEDGE_WIKI, "get_fx_rates", json!({}))
+            .unwrap();
+        assert_eq!(fx_out.payload_json["base"], "EUR");
+        assert_eq!(fx_out.payload_json["rates"]["XOF"], XOF_PER_EUR_FIXED);
     }
 }

@@ -7,7 +7,6 @@ import {
   Cloud,
   Coffee,
   Copy,
-  CreditCard,
   Eye,
   EyeOff,
   Lock,
@@ -20,23 +19,27 @@ import {
   Split,
   TrainFront,
   Utensils,
-  Wifi,
   X,
 } from 'lucide-react';
 import { formatMinorCurrency } from '../../lib/format';
 import { tactileFeedback } from '../../lib/haptics';
+import { computeSpendingAnalyticsFromVault } from '../../lib/offlineFallback';
 import {
   normalizeSubscriptionStatus,
   type RecentTransaction,
   type SingleUseVirtualCard,
+  type SpendingAnalyticsResponse,
   type SubscriptionItem,
   type VaultPayData,
 } from '../../lib/types';
+import { QelyaMark } from '../common/QelyaMark';
 import { QuickPaySheet, type QuickPayMode } from './QuickPaySheet';
 import { ReceiptSheet } from './ReceiptSheet';
+import { SpendingAnalyticsWidget } from './SpendingAnalyticsWidget';
 
 export interface VaultPayCardProps {
   data: VaultPayData;
+  spendingAnalytics?: SpendingAnalyticsResponse | null;
   onControlSubscription: (
     subId: string,
     status: 'active' | 'frozen' | 'capped',
@@ -51,6 +54,7 @@ export interface VaultPayCardProps {
     currency: string
   ) => Promise<SingleUseVirtualCard | null>;
   onSplitTransaction?: (tx: RecentTransaction) => void;
+  onNotifyToast?: (message: string) => void;
 }
 
 const DEMO_FULL_PAN = '4532 8910 3412 4821';
@@ -322,12 +326,14 @@ function formatTxTimestamp(rawTimestamp: string): string {
 
 export const VaultPayCard: React.FC<VaultPayCardProps> = ({
   data,
+  spendingAnalytics,
   onControlSubscription,
   onOpenQuickPay,
   onTriggerIntent,
   onQuickPayP2P,
   onCreateVirtualCard,
   onSplitTransaction,
+  onNotifyToast,
 }) => {
   const [busySubId, setBusySubId] = useState<string | null>(null);
   const [expandedCapSubId, setExpandedCapSubId] = useState<string | null>(null);
@@ -343,7 +349,23 @@ export const VaultPayCard: React.FC<VaultPayCardProps> = ({
     hovering: false,
   });
   const [cardRevealed, setCardRevealed] = useState(false);
-  const [copiedCard, setCopiedCard] = useState(false);
+  const [copiedField, setCopiedField] = useState<'pan' | 'cvv' | null>(null);
+
+  // Live 7-day spending analytics: blends live gateway snapshot with immediate local recalculation
+  // when subscriptions are frozen/capped or new transactions arrive.
+  const liveAnalytics = useMemo(() => {
+    const computed = computeSpendingAnalyticsFromVault(data);
+    if (
+      spendingAnalytics &&
+      spendingAnalytics.daily_series?.length > 0 &&
+      spendingAnalytics.remaining_to_live_minor === data.remaining_to_live_minor &&
+      spendingAnalytics.active_subscriptions_monthly_minor ===
+        computed.active_subscriptions_monthly_minor
+    ) {
+      return spendingAnalytics;
+    }
+    return computed;
+  }, [data, spendingAnalytics]);
 
   // Inline Single-Use Ephemeral Card state
   const [creatingEphemeral, setCreatingEphemeral] = useState(false);
@@ -387,8 +409,8 @@ export const VaultPayCard: React.FC<VaultPayCardProps> = ({
     if (rect.width <= 0 || rect.height <= 0) return;
     const nx = Math.max(-1, Math.min(1, ((e.clientX - rect.left) / rect.width) * 2 - 1));
     const ny = Math.max(-1, Math.min(1, ((e.clientY - rect.top) / rect.height) * 2 - 1));
-    const ry = Number((nx * 5).toFixed(2));
-    const rx = Number((-ny * 5).toFixed(2));
+    const ry = Number((nx * 6.5).toFixed(2));
+    const rx = Number((-ny * 6.5).toFixed(2));
     const px = Math.round(((e.clientX - rect.left) / rect.width) * 100);
     const py = Math.round(((e.clientY - rect.top) / rect.height) * 100);
     setTilt({ rx, ry, px, py, hovering: true });
@@ -403,12 +425,16 @@ export const VaultPayCard: React.FC<VaultPayCardProps> = ({
     setCardRevealed((prev) => !prev);
   };
 
-  const handleCopyPrimaryCard = (e: React.MouseEvent) => {
+  const handleCopyCardField = (e: React.MouseEvent, field: 'pan' | 'cvv') => {
     e.stopPropagation();
     tactileFeedback.playSuccessPop();
-    void navigator.clipboard?.writeText(`${DEMO_FULL_PAN} • Exp ${DEMO_EXPIRY} • CVV ${DEMO_CVV}`).catch(() => {});
-    setCopiedCard(true);
-    window.setTimeout(() => setCopiedCard(false), 1800);
+    const text = field === 'pan' ? DEMO_FULL_PAN : DEMO_CVV;
+    void navigator.clipboard?.writeText(text).catch(() => {});
+    setCopiedField(field);
+    onNotifyToast?.(field === 'pan' ? 'Numéro de carte copié' : 'Code CVV copié');
+    window.setTimeout(() => {
+      setCopiedField((prev) => (prev === field ? null : prev));
+    }, 1800);
   };
 
   const handleOpenQuickPayMode = (mode: QuickPayMode) => {
@@ -703,26 +729,29 @@ export const VaultPayCard: React.FC<VaultPayCardProps> = ({
             }}
             style={{
               position: 'relative',
-              borderRadius: 18,
-              padding: '16px 16px 14px',
+              borderRadius: 19,
+              padding: '16px 17px 14px',
               background:
-                'linear-gradient(138deg, #1E293B 0%, #111827 46%, #0B1222 100%)',
-              border: '1px solid rgba(148, 163, 184, 0.24)',
-              boxShadow:
-                '0 14px 34px rgba(2, 6, 18, 0.62), inset 0 1px 0 rgba(248, 250, 252, 0.14)',
+                'linear-gradient(136deg, #25334C 0%, #151F33 44%, #0B1222 100%)',
+              border: tilt.hovering
+                ? '1px solid rgba(148, 163, 184, 0.42)'
+                : '1px solid rgba(148, 163, 184, 0.25)',
+              boxShadow: tilt.hovering
+                ? '0 20px 42px rgba(2, 6, 18, 0.72), inset 0 1px 0 rgba(248, 250, 252, 0.22)'
+                : '0 14px 34px rgba(2, 6, 18, 0.62), inset 0 1px 0 rgba(248, 250, 252, 0.14)',
               overflow: 'hidden',
               cursor: 'pointer',
-              transform: `perspective(800px) rotateX(${tilt.rx}deg) rotateY(${tilt.ry}deg)`,
+              transform: `perspective(820px) rotateX(${tilt.rx}deg) rotateY(${tilt.ry}deg)`,
               transition: tilt.hovering
-                ? 'transform 70ms linear'
-                : 'transform 320ms cubic-bezier(0.22, 1, 0.36, 1)',
+                ? 'transform 65ms linear, border-color 140ms ease, box-shadow 180ms ease'
+                : 'transform 340ms cubic-bezier(0.22, 1, 0.36, 1), border-color 220ms ease, box-shadow 260ms ease',
               transformStyle: 'preserve-3d',
               display: 'flex',
               flexDirection: 'column',
               gap: 14,
             }}
           >
-            {/* Dynamic Specular Sheen */}
+            {/* Dynamic Metallic Brushed Specular Highlight */}
             <div
               className="vault-metal-sheen"
               aria-hidden="true"
@@ -730,53 +759,71 @@ export const VaultPayCard: React.FC<VaultPayCardProps> = ({
                 position: 'absolute',
                 inset: 0,
                 pointerEvents: 'none',
-                background: `radial-gradient(circle 190px at ${tilt.px}% ${tilt.py}%, rgba(248, 250, 252, ${
-                  tilt.hovering ? 0.14 : 0.06
-                }), transparent 70%)`,
+                background: `radial-gradient(circle 210px at ${tilt.px}% ${tilt.py}%, rgba(248, 250, 252, ${
+                  tilt.hovering ? 0.18 : 0.07
+                }), rgba(16, 185, 129, ${tilt.hovering ? 0.08 : 0.025}) 42%, transparent 72%)`,
                 transition: tilt.hovering ? 'none' : 'opacity 260ms ease',
               }}
             />
 
-            {/* Card Top Row */}
+            {/* Diagonal Titanium Hairline Glint */}
+            <div
+              aria-hidden="true"
+              style={{
+                position: 'absolute',
+                inset: 0,
+                pointerEvents: 'none',
+                background: `linear-gradient(${115 + tilt.ry * 2}deg, transparent 36%, rgba(248, 250, 252, ${
+                  tilt.hovering ? 0.09 : 0.035
+                }) 50%, transparent 64%)`,
+              }}
+            />
+
+            {/* Card Top Row: Qelya SVG Mark + Status + Contactless NFC Wave Emblem */}
             <div style={{ position: 'relative', zIndex: 1, display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                 <span
                   style={{
-                    width: 22,
-                    height: 22,
-                    borderRadius: 7,
-                    background: 'rgba(59, 130, 246, 0.18)',
-                    border: '1px solid rgba(59, 130, 246, 0.38)',
+                    width: 26,
+                    height: 26,
+                    borderRadius: 8,
+                    background: 'rgba(10, 15, 29, 0.72)',
+                    border: '1px solid rgba(148, 163, 184, 0.28)',
                     display: 'inline-flex',
                     alignItems: 'center',
                     justifyContent: 'center',
-                    color: '#60A5FA',
+                    boxShadow: 'inset 0 1px 0 rgba(248, 250, 252, 0.12)',
                   }}
                 >
-                  <CreditCard size={12} />
+                  <QelyaMark size={18} />
                 </span>
-                <span
-                  style={{
-                    fontSize: 12,
-                    fontWeight: 600,
-                    letterSpacing: '0.01em',
-                    color: '#E2E8F0',
-                  }}
-                >
-                  Qelya • Carte Virtuelle
-                </span>
+                <div style={{ display: 'flex', flexDirection: 'column', lineHeight: 1.15 }}>
+                  <span
+                    style={{
+                      fontSize: 12.5,
+                      fontWeight: 680,
+                      letterSpacing: '-0.01em',
+                      color: '#F8FAFC',
+                    }}
+                  >
+                    Qelya Titanium
+                  </span>
+                  <span style={{ fontSize: 10, color: '#94A3B8', fontWeight: 500 }}>
+                    Carte Virtuelle
+                  </span>
+                </div>
               </div>
 
-              <div style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}>
+              <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
                 <span
                   style={{
                     display: 'inline-flex',
                     alignItems: 'center',
                     gap: 5,
-                    padding: '2px 8px',
+                    padding: '2.5px 8px',
                     borderRadius: 999,
                     background: 'rgba(16, 185, 129, 0.14)',
-                    border: '1px solid rgba(16, 185, 129, 0.32)',
+                    border: '1px solid rgba(16, 185, 129, 0.34)',
                     color: '#34D399',
                     fontSize: 10.5,
                     fontWeight: 600,
@@ -790,20 +837,42 @@ export const VaultPayCard: React.FC<VaultPayCardProps> = ({
                       background: '#10B981',
                     }}
                   />
-                  Active • Protégée
+                  Active
                 </span>
-                <Wifi
-                  size={14}
-                  color="#94A3B8"
-                  style={{ transform: 'rotate(90deg)', opacity: 0.8 }}
-                />
+                {/* Crisp Contactless NFC Wave SVG Emblem */}
+                <svg
+                  width="18"
+                  height="18"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  aria-label="Sans contact NFC"
+                  style={{ color: '#CBD5E1', opacity: 0.85 }}
+                >
+                  <path
+                    d="M8.5 9.5C9.8 10.8 9.8 13.2 8.5 14.5"
+                    stroke="currentColor"
+                    strokeWidth="1.7"
+                    strokeLinecap="round"
+                  />
+                  <path
+                    d="M11.7 7.2C14.1 9.6 14.1 14.4 11.7 16.8"
+                    stroke="currentColor"
+                    strokeWidth="1.7"
+                    strokeLinecap="round"
+                  />
+                  <path
+                    d="M15 4.8C18.6 8.4 18.6 15.6 15 19.2"
+                    stroke="currentColor"
+                    strokeWidth="1.7"
+                    strokeLinecap="round"
+                  />
+                </svg>
               </div>
             </div>
 
             {/* EMV Titanium Chip + PAN */}
             <div style={{ position: 'relative', zIndex: 1, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-                {/* Brushed Titanium EMV Chip */}
                 <div className="vault-card-chip" aria-hidden="true" />
 
                 <div
@@ -832,7 +901,7 @@ export const VaultPayCard: React.FC<VaultPayCardProps> = ({
               </span>
             </div>
 
-            {/* Card Footer: Expiry, CVV & Copy */}
+            {/* Card Footer: Expiry, CVV & 1-Click Copy PAN / CVV */}
             <div
               style={{
                 position: 'relative',
@@ -863,30 +932,29 @@ export const VaultPayCard: React.FC<VaultPayCardProps> = ({
               </div>
 
               {cardRevealed ? (
-                <button
-                  type="button"
-                  id="btn-copy-primary-card"
-                  onClick={handleCopyPrimaryCard}
-                  style={{
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: 5,
-                    height: 26,
-                    padding: '0 10px',
-                    borderRadius: 999,
-                    background: copiedCard ? 'var(--accent-finance-soft)' : 'rgba(248, 250, 252, 0.1)',
-                    border: `1px solid ${copiedCard ? 'var(--accent-finance-border)' : 'rgba(248, 250, 252, 0.2)'}`,
-                    color: copiedCard ? '#34D399' : '#F8FAFC',
-                    fontSize: 11,
-                    fontWeight: 600,
-                  }}
-                >
-                  {copiedCard ? <Check size={11} /> : <Copy size={11} />}
-                  {copiedCard ? 'Copié' : 'Copier'}
-                </button>
+                <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                  <button
+                    type="button"
+                    id="btn-copy-primary-card"
+                    onClick={(e) => handleCopyCardField(e, 'pan')}
+                    className={`titanium-copy-pill ${copiedField === 'pan' ? 'is-copied' : ''}`}
+                  >
+                    {copiedField === 'pan' ? <Check size={11} /> : <Copy size={11} />}
+                    <span>{copiedField === 'pan' ? 'N° copié' : 'Copier n°'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    id="btn-copy-primary-cvv"
+                    onClick={(e) => handleCopyCardField(e, 'cvv')}
+                    className={`titanium-copy-pill ${copiedField === 'cvv' ? 'is-copied' : ''}`}
+                  >
+                    {copiedField === 'cvv' ? <Check size={11} /> : <Copy size={11} />}
+                    <span>{copiedField === 'cvv' ? 'CVV copié' : 'CVV'}</span>
+                  </button>
+                </div>
               ) : (
                 <span style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>
-                  Toucher pour afficher
+                  Toucher pour révéler
                 </span>
               )}
             </div>
@@ -1058,6 +1126,9 @@ export const VaultPayCard: React.FC<VaultPayCardProps> = ({
             </div>
           )}
         </section>
+
+        {/* Interactive 7-Day Spending Sparkline & Category Breakdown */}
+        <SpendingAnalyticsWidget analytics={liveAnalytics} />
 
         {/* Smart Subscriptions Shield (Abonnements protégés) */}
         <section aria-label="Abonnements protégés">

@@ -727,3 +727,596 @@ private extension Data {
         self = data
     }
 }
+
+// MARK: - Live Real-World Data Fetchers (Open-Meteo, French Wikipedia, Frankfurter ECB FX)
+
+public struct QelyaExchangeRateQuote: Sendable, Equatable {
+    public let base: String
+    public let target: String
+    public let rate: Double
+    public let dateLabel: String
+    public let isLive: Bool
+
+    public init(base: String, target: String, rate: Double, dateLabel: String, isLive: Bool) {
+        self.base = base
+        self.target = target
+        self.rate = rate
+        self.dateLabel = dateLabel
+        self.isLive = isLive
+    }
+}
+
+/// Async real-world data service using `URLSession` with short timeouts and instant deterministic offline fallback:
+/// 1. Open-Meteo Geocoding & Forecast Weather
+/// 2. French Wikipedia REST Summary
+/// 3. Frankfurter European Central Bank FX Rates
+public actor QelyaLiveDataService {
+    public static let shared = QelyaLiveDataService()
+
+    private let session: URLSession
+    private var fxCache: [String: (quote: QelyaExchangeRateQuote, fetchedAt: Date)] = [:]
+
+    /// Deterministic fallback rates relative to 1 EUR (ECB reference snapshot).
+    private static let eurFallbackRates: [String: Double] = [
+        "EUR": 1.0,
+        "USD": 1.085,
+        "GBP": 0.856,
+        "CHF": 0.942,
+        "JPY": 162.4,
+        "XOF": 655.957,
+        "CAD": 1.51,
+        "MAD": 10.82
+    ]
+
+    public init(session: URLSession? = nil) {
+        if let session {
+            self.session = session
+        } else {
+            let config = URLSessionConfiguration.ephemeral
+            config.timeoutIntervalForRequest = 4.5
+            config.timeoutIntervalForResource = 6.0
+            self.session = URLSession(configuration: config)
+        }
+    }
+
+    // MARK: 1. Open-Meteo Live Weather
+
+    private struct GeoResponseDTO: Decodable {
+        let results: [GeoPlaceDTO]?
+    }
+
+    private struct GeoPlaceDTO: Decodable {
+        let name: String
+        let country: String?
+        let latitude: Double
+        let longitude: Double
+    }
+
+    private struct ForecastResponseDTO: Decodable {
+        struct CurrentDTO: Decodable {
+            let temperature_2m: Double?
+            let apparent_temperature: Double?
+            let relative_humidity_2m: Double?
+            let wind_speed_10m: Double?
+            let weather_code: Int?
+        }
+        struct HourlyDTO: Decodable {
+            let time: [String]?
+            let temperature_2m: [Double]?
+            let precipitation_probability: [Int]?
+        }
+        struct DailyDTO: Decodable {
+            let time: [String]?
+            let weather_code: [Int]?
+            let temperature_2m_max: [Double]?
+            let temperature_2m_min: [Double]?
+            let precipitation_probability_max: [Int]?
+        }
+        let current: CurrentDTO?
+        let hourly: HourlyDTO?
+        let daily: DailyDTO?
+    }
+
+    public func fetchLiveWeather(cityQuery: String) async -> WeatherWidgetData? {
+        let cleanedCity = extractCityName(from: cityQuery)
+        guard !cleanedCity.isEmpty,
+              let encodedCity = cleanedCity.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
+              let geoURL = URL(string: "https://geocoding-api.open-meteo.com/v1/search?name=\(encodedCity)&count=1&language=fr&format=json") else {
+            return nil
+        }
+
+        do {
+            let (geoData, geoResp) = try await session.data(from: geoURL)
+            guard (geoResp as? HTTPURLResponse)?.statusCode == 200 else { return nil }
+            let geo = try JSONDecoder().decode(GeoResponseDTO.self, from: geoData)
+            guard let place = geo.results?.first else { return nil }
+
+            let forecastString =
+                "https://api.open-meteo.com/v1/forecast?latitude=\(place.latitude)&longitude=\(place.longitude)" +
+                "&current=temperature_2m,apparent_temperature,relative_humidity_2m,wind_speed_10m,weather_code" +
+                "&hourly=temperature_2m,precipitation_probability&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max" +
+                "&timezone=auto&forecast_days=5"
+            guard let forecastURL = URL(string: forecastString) else { return nil }
+
+            let (fcData, fcResp) = try await session.data(from: forecastURL)
+            guard (fcResp as? HTTPURLResponse)?.statusCode == 200 else { return nil }
+            let fc = try JSONDecoder().decode(ForecastResponseDTO.self, from: fcData)
+
+            let currentCode = fc.current?.weather_code ?? 2
+            let currentTemp = Int(round(fc.current?.temperature_2m ?? 14))
+            let feelsLike = Int(round(fc.current?.apparent_temperature ?? Double(currentTemp)))
+            let humidity = Int(round(fc.current?.relative_humidity_2m ?? 62))
+            let wind = Int(round(fc.current?.wind_speed_10m ?? 14))
+            let mapped = Self.describeWmoCode(currentCode)
+
+            var hourlyItems: [HourlyWeatherItem] = []
+            if let times = fc.hourly?.time,
+               let temps = fc.hourly?.temperature_2m,
+               let precips = fc.hourly?.precipitation_probability {
+                let step = 2
+                let startIdx = min(max(0, Calendar.current.component(.hour, from: Date())), max(0, times.count - 12))
+                for offset in 0..<6 {
+                    let idx = startIdx + offset * step
+                    guard idx < times.count, idx < temps.count else { break }
+                    let rawTime = times[idx]
+                    let hourPart = rawTime.split(separator: "T").last.map { String($0.prefix(2)) + "h" } ?? "\(offset * 2)h"
+                    let precipVal = idx < precips.count ? precips[idx] : 10
+                    hourlyItems.append(HourlyWeatherItem(hour: hourPart, tempC: Int(round(temps[idx])), precipPct: precipVal))
+                }
+            }
+
+            var dailyItems: [DailyWeatherItem] = []
+            if let days = fc.daily?.time,
+               let codes = fc.daily?.weather_code,
+               let highs = fc.daily?.temperature_2m_max,
+               let lows = fc.daily?.temperature_2m_min,
+               let precips = fc.daily?.precipitation_probability_max {
+                for idx in 0..<min(5, days.count) {
+                    let label = Self.shortFrenchWeekday(isoDate: days[idx], index: idx)
+                    let code = idx < codes.count ? codes[idx] : 2
+                    let hi = idx < highs.count ? Int(round(highs[idx])) : currentTemp + 2
+                    let lo = idx < lows.count ? Int(round(lows[idx])) : currentTemp - 4
+                    let pr = idx < precips.count ? precips[idx] : 15
+                    dailyItems.append(DailyWeatherItem(
+                        day: label,
+                        iconKind: Self.describeWmoCode(code).icon,
+                        lowC: lo,
+                        highC: hi,
+                        precipPct: pr
+                    ))
+                }
+            }
+
+            let maxPrecip = hourlyItems.map(\.precipPct).max() ?? 0
+            let advice: String
+            if maxPrecip >= 55 {
+                advice = "Risque d'averses (\(maxPrecip) %) à \(place.name) dans les prochaines heures — glissez un parapluie compact."
+            } else if currentTemp <= 8 {
+                advice = "Air frais à \(place.name) (\(currentTemp) °C, ressenti \(feelsLike) °C) — manteau chaud conseillé."
+            } else if currentTemp >= 25 {
+                advice = "Temps lumineux et chaud à \(place.name) — privilégiez des vêtements légers et hydratez-vous."
+            } else {
+                advice = "Conditions agréables à \(place.name) (\(mapped.label.lowercased())) — veste légère suffisante."
+            }
+
+            return WeatherWidgetData(
+                city: place.name,
+                country: place.country ?? "Direct",
+                condition: mapped.label,
+                iconKind: mapped.icon,
+                tempC: currentTemp,
+                feelsLikeC: feelsLike,
+                humidityPct: humidity,
+                windKmh: wind,
+                uvIndex: currentCode <= 1 ? 5 : 2,
+                advice: advice,
+                hourly: hourlyItems,
+                daily: dailyItems
+            )
+        } catch {
+            return nil
+        }
+    }
+
+    // MARK: 2. French Wikipedia REST Summary
+
+    private struct WikiSummaryDTO: Decodable {
+        let title: String?
+        let description: String?
+        let extract: String?
+        let type: String?
+    }
+
+    public func fetchFrenchWikipediaSummary(topic: String) async -> KnowledgeCardData? {
+        let cleaned = extractKnowledgeTopic(from: topic)
+        guard !cleaned.isEmpty else { return nil }
+        let slug = cleaned.replacingOccurrences(of: " ", with: "_")
+        guard let encoded = slug.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed),
+              let url = URL(string: "https://fr.wikipedia.org/api/rest_v1/page/summary/\(encoded)") else {
+            return nil
+        }
+
+        var request = URLRequest(url: url)
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.setValue("Qelya-iOS/0.5.0 (https://qelya.app)", forHTTPHeaderField: "User-Agent")
+
+        do {
+            let (data, response) = try await session.data(for: request)
+            guard (response as? HTTPURLResponse)?.statusCode == 200 else { return nil }
+            let dto = try JSONDecoder().decode(WikiSummaryDTO.self, from: data)
+            guard let title = dto.title,
+                  let extract = dto.extract,
+                  !extract.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                return nil
+            }
+
+            let subtitle: String
+            if let desc = dto.description, !desc.isEmpty {
+                subtitle = desc.prefix(1).uppercased() + String(desc.dropFirst())
+            } else {
+                subtitle = "Synthèse encyclopédique en direct"
+            }
+            let sentences = extract
+                .split(separator: ".")
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+            let leadSummary = sentences.prefix(2).joined(separator: ". ") + "."
+            let detailBody = sentences.count > 2
+                ? sentences.dropFirst(2).joined(separator: ". ") + "."
+                : extract
+
+            return KnowledgeCardData(
+                entityTitle: title,
+                categoryBadge: "SAVOIR EN DIRECT",
+                subtitle: subtitle,
+                summary: leadSummary,
+                imageKey: title.lowercased(),
+                keyFacts: [
+                    KeyFactItem(label: "Source", value: "Wikipédia FR"),
+                    KeyFactItem(label: "Statut", value: "Vérifié en direct"),
+                    KeyFactItem(label: "Langue", value: "Français"),
+                    KeyFactItem(label: "Thème", value: String(subtitle.prefix(18)))
+                ],
+                sections: [
+                    KnowledgeSectionItem(
+                        heading: "En savoir plus",
+                        body: detailBody
+                    )
+                ],
+                sources: [
+                    KnowledgeSourceItem(title: "Wikipédia — \(title)", domain: "fr.wikipedia.org")
+                ]
+            )
+        } catch {
+            return nil
+        }
+    }
+
+    // MARK: 3. Frankfurter ECB FX Currency Rates
+
+    private struct FrankfurterResponseDTO: Decodable {
+        let base: String?
+        let date: String?
+        let rates: [String: Double]?
+    }
+
+    public func fetchExchangeRate(from rawBase: String, to rawTarget: String) async -> QelyaExchangeRateQuote {
+        let base = rawBase.uppercased()
+        let target = rawTarget.uppercased()
+        if base == target {
+            return QelyaExchangeRateQuote(base: base, target: target, rate: 1.0, dateLabel: "Parité directe", isLive: true)
+        }
+
+        let cacheKey = "\(base)->\(target)"
+        if let cached = fxCache[cacheKey], Date().timeIntervalSince(cached.fetchedAt) < 600 {
+            return cached.quote
+        }
+
+        // Fixed CFA Franc parity anchored to EUR (1 EUR = 655.957 XOF)
+        if base == "EUR" && target == "XOF" {
+            return QelyaExchangeRateQuote(base: "EUR", target: "XOF", rate: 655.957, dateLabel: "Parité fixe BCE", isLive: true)
+        }
+        if base == "XOF" && target == "EUR" {
+            return QelyaExchangeRateQuote(base: "XOF", target: "EUR", rate: 1.0 / 655.957, dateLabel: "Parité fixe BCE", isLive: true)
+        }
+
+        if base != "XOF" && target != "XOF",
+           let url = URL(string: "https://api.frankfurter.app/latest?from=\(base)&to=\(target)") {
+            do {
+                let (data, response) = try await session.data(from: url)
+                if (response as? HTTPURLResponse)?.statusCode == 200 {
+                    let dto = try JSONDecoder().decode(FrankfurterResponseDTO.self, from: data)
+                    if let liveRate = dto.rates?[target], liveRate > 0 {
+                        let quote = QelyaExchangeRateQuote(
+                            base: base,
+                            target: target,
+                            rate: liveRate,
+                            dateLabel: dto.date ?? "BCE en direct",
+                            isLive: true
+                        )
+                        fxCache[cacheKey] = (quote, Date())
+                        return quote
+                    }
+                }
+            } catch {
+                // Fall back deterministically below
+            }
+        }
+
+        let basePerEur = Self.eurFallbackRates[base] ?? 1.0
+        let targetPerEur = Self.eurFallbackRates[target] ?? 1.0
+        let fallbackRate = targetPerEur / basePerEur
+        return QelyaExchangeRateQuote(
+            base: base,
+            target: target,
+            rate: fallbackRate,
+            dateLabel: "Taux de référence hors-ligne",
+            isLive: false
+        )
+    }
+
+    // MARK: Helpers
+
+    private func extractCityName(from query: String) -> String {
+        let stopWords: Set<String> = [
+            "météo", "meteo", "weather", "pluie", "temps", "quel", "quelle", "fait",
+            "il", "à", "a", "au", "en", "de", "du", "la", "le", "les", "demain", "aujourd'hui", "aujourdhui"
+        ]
+        let tokens = query
+            .replacingOccurrences(of: "?", with: "")
+            .replacingOccurrences(of: ",", with: " ")
+            .split(separator: " ")
+            .map(String.init)
+            .filter { !stopWords.contains($0.lowercased()) }
+        let joined = tokens.joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+        return joined.isEmpty ? "Paris" : joined
+    }
+
+    private func extractKnowledgeTopic(from query: String) -> String {
+        let stopWords: Set<String> = [
+            "savoir", "encyclopédie", "encyclopedie", "wikipédia", "wikipedia",
+            "qui", "est", "qu'est-ce", "que", "c'est", "quoi", "histoire", "sur", "de", "du", "la", "le", "les", "d'", "l'"
+        ]
+        let tokens = query
+            .replacingOccurrences(of: "?", with: "")
+            .split(separator: " ")
+            .map(String.init)
+            .filter { !stopWords.contains($0.lowercased()) }
+        return tokens.joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func describeWmoCode(_ code: Int) -> (label: String, icon: String) {
+        switch code {
+        case 0: return ("Ciel dégagé", "sun.max.fill")
+        case 1, 2: return ("Éclaircies", "cloud.sun.fill")
+        case 3: return ("Couvert", "cloud.fill")
+        case 45, 48: return ("Brouillard", "cloud.fill")
+        case 51, 53, 55, 61, 63, 65: return ("Pluie", "cloud.rain.fill")
+        case 71, 73, 75, 77: return ("Neige", "snowflake")
+        case 80, 81, 82: return ("Averses", "cloud.sun.rain.fill")
+        case 95, 96, 99: return ("Orages", "cloud.rain.fill")
+        default: return ("Variable", "cloud.sun.fill")
+        }
+    }
+
+    private static func shortFrenchWeekday(isoDate: String, index: Int) -> String {
+        if index == 0 { return "Auj." }
+        let parser = DateFormatter()
+        parser.dateFormat = "yyyy-MM-dd"
+        parser.locale = Locale(identifier: "en_US_POSIX")
+        guard let date = parser.date(from: isoDate) else { return "J+\(index)" }
+        let out = DateFormatter()
+        out.locale = Locale(identifier: "fr_FR")
+        out.dateFormat = "EEE"
+        let raw = out.string(from: date).replacingOccurrences(of: ".", with: "")
+        return raw.prefix(1).uppercased() + String(raw.dropFirst().prefix(2)) + "."
+    }
+}
+
+// MARK: - Safe Arithmetic, FX, Loan & VAT Calculator Engine
+
+public enum QelyaCalculatorEngine {
+    public struct FxQueryMatch: Sendable, Equatable {
+        public let amount: Double
+        public let fromCurrency: String
+        public let toCurrency: String
+    }
+
+    /// Detects currency conversion queries such as `"250 EUR en USD"`, `"15000 yen"`, `"convertir 500 gbp en eur"`.
+    public static func parseFxQuery(_ query: String) -> FxQueryMatch? {
+        let lower = query.lowercased()
+        let aliases: [(token: String, code: String)] = [
+            ("eur", "EUR"), ("euro", "EUR"), ("euros", "EUR"), ("€", "EUR"),
+            ("usd", "USD"), ("dollar", "USD"), ("dollars", "USD"), ("$", "USD"),
+            ("gbp", "GBP"), ("livre", "GBP"), ("livres", "GBP"), ("£", "GBP"),
+            ("chf", "CHF"), ("franc suisse", "CHF"),
+            ("jpy", "JPY"), ("yen", "JPY"), ("yens", "JPY"), ("¥", "JPY"),
+            ("xof", "XOF"), ("fcfa", "XOF"), ("cfa", "XOF")
+        ]
+
+        var foundCodes: [(pos: Int, code: String)] = []
+        for (token, code) in aliases {
+            if let range = lower.range(of: token) {
+                let offset = lower.distance(from: lower.startIndex, to: range.lowerBound)
+                if !foundCodes.contains(where: { $0.code == code }) {
+                    foundCodes.append((offset, code))
+                }
+            }
+        }
+        foundCodes.sort { $0.pos < $1.pos }
+
+        let wantsFx = lower.contains("convert") || lower.contains("change") || lower.contains("devise") || foundCodes.count >= 2 || lower.contains("yen") || lower.contains("usd") || lower.contains("gbp") || lower.contains("chf") || lower.contains("xof") || lower.contains("fcfa")
+        guard wantsFx else { return nil }
+
+        let amount = extractFirstNumber(from: query) ?? 250.0
+        if foundCodes.count >= 2 {
+            return FxQueryMatch(amount: amount, fromCurrency: foundCodes[0].code, toCurrency: foundCodes[1].code)
+        } else if let single = foundCodes.first {
+            if single.code == "EUR" {
+                return FxQueryMatch(amount: amount, fromCurrency: "EUR", toCurrency: "USD")
+            } else {
+                return FxQueryMatch(amount: amount, fromCurrency: "EUR", toCurrency: single.code)
+            }
+        }
+        return FxQueryMatch(amount: amount, fromCurrency: "EUR", toCurrency: "JPY")
+    }
+
+    /// Safely evaluates pure arithmetic expressions (`+`, `-`, `*`, `×`, `/`, `÷`, `^`, `%`, parentheses)
+    /// via a recursive-descent parser — zero `NSExpression` crashes or injection risk.
+    public static func evaluateArithmetic(_ raw: String) -> Double? {
+        let normalized = raw
+            .replacingOccurrences(of: "calcul", with: "", options: .caseInsensitive)
+            .replacingOccurrences(of: "combien font", with: "", options: .caseInsensitive)
+            .replacingOccurrences(of: "combien fait", with: "", options: .caseInsensitive)
+            .replacingOccurrences(of: "=", with: "")
+            .replacingOccurrences(of: "×", with: "*")
+            .replacingOccurrences(of: "x", with: "*")
+            .replacingOccurrences(of: "÷", with: "/")
+            .replacingOccurrences(of: ",", with: ".")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+
+        let allowed = CharacterSet(charactersIn: "0123456789.+-*/^()% ")
+        guard !normalized.isEmpty,
+              normalized.unicodeScalars.allSatisfy({ allowed.contains($0) }),
+              normalized.contains(where: { "+-*/^%".contains($0) }) else {
+            return nil
+        }
+
+        var parser = SafeMathParser(normalized)
+        guard let value = parser.parseExpression(), parser.isAtEnd, value.isFinite else {
+            return nil
+        }
+        return value
+    }
+
+    public static func formatCurrencyAmount(_ amount: Double, code: String) -> String {
+        let upper = code.uppercased()
+        if upper == "JPY" || upper == "XOF" {
+            return LiquidCurrency.format(minor: Int64(round(amount)), currency: upper)
+        }
+        return LiquidCurrency.format(minor: Int64(round(amount * 100.0)), currency: upper)
+    }
+
+    public static func extractFirstNumber(from text: String) -> Double? {
+        var token = ""
+        var foundDigit = false
+        for ch in text {
+            if ch.isNumber {
+                token.append(ch)
+                foundDigit = true
+            } else if (ch == "." || ch == ",") && foundDigit && !token.contains(".") {
+                token.append(".")
+            } else if foundDigit {
+                break
+            }
+        }
+        return Double(token)
+    }
+
+    private struct SafeMathParser {
+        private let chars: [Character]
+        private var index: Int = 0
+
+        init(_ source: String) {
+            self.chars = Array(source.filter { !$0.isWhitespace })
+        }
+
+        var isAtEnd: Bool { index >= chars.count }
+
+        mutating func parseExpression() -> Double? {
+            guard var lhs = parseTerm() else { return nil }
+            while !isAtEnd {
+                let op = chars[index]
+                if op == "+" || op == "-" {
+                    index += 1
+                    guard let rhs = parseTerm() else { return nil }
+                    lhs = (op == "+") ? (lhs + rhs) : (lhs - rhs)
+                } else {
+                    break
+                }
+            }
+            return lhs
+        }
+
+        private mutating func parseTerm() -> Double? {
+            guard var lhs = parsePower() else { return nil }
+            while !isAtEnd {
+                let op = chars[index]
+                if op == "*" || op == "/" {
+                    index += 1
+                    guard let rhs = parsePower() else { return nil }
+                    if op == "/" {
+                        guard abs(rhs) > 1e-12 else { return nil }
+                        lhs /= rhs
+                    } else {
+                        lhs *= rhs
+                    }
+                } else {
+                    break
+                }
+            }
+            return lhs
+        }
+
+        private mutating func parsePower() -> Double? {
+            guard var base = parseUnary() else { return nil }
+            if !isAtEnd && chars[index] == "^" {
+                index += 1
+                guard let exp = parsePower() else { return nil }
+                base = pow(base, exp)
+            }
+            return base
+        }
+
+        private mutating func parseUnary() -> Double? {
+            if !isAtEnd && chars[index] == "-" {
+                index += 1
+                guard let val = parseUnary() else { return nil }
+                return -val
+            }
+            if !isAtEnd && chars[index] == "+" {
+                index += 1
+                return parseUnary()
+            }
+            return parsePostfix()
+        }
+
+        private mutating func parsePostfix() -> Double? {
+            guard var val = parsePrimary() else { return nil }
+            while !isAtEnd && chars[index] == "%" {
+                index += 1
+                val /= 100.0
+            }
+            return val
+        }
+
+        private mutating func parsePrimary() -> Double? {
+            guard !isAtEnd else { return nil }
+            if chars[index] == "(" {
+                index += 1
+                guard let inner = parseExpression(), !isAtEnd, chars[index] == ")" else {
+                    return nil
+                }
+                index += 1
+                return inner
+            }
+
+            let start = index
+            var seenDot = false
+            while !isAtEnd {
+                let ch = chars[index]
+                if ch.isNumber {
+                    index += 1
+                } else if ch == "." && !seenDot {
+                    seenDot = true
+                    index += 1
+                } else {
+                    break
+                }
+            }
+            guard index > start else { return nil }
+            return Double(String(chars[start..<index]))
+        }
+    }
+}
+

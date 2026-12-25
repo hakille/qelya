@@ -905,3 +905,99 @@ export interface AuditUndoResponse {
   master_deck: MasterDeckState;
 }
 
+// ============================================================================
+// v0.5.0 Production Gateway DTOs (exact contracts with liquid-gateway #85)
+// ============================================================================
+
+export interface HealthStatusResponse {
+  status: string;
+  service?: string;
+  protocol?: string;
+  version: string;
+  http_port?: number;
+  quic_port?: number;
+  ledger_balanced?: boolean;
+  uptime_seconds?: number;
+  active_sessions?: number;
+  active_ws_connections?: number;
+  storage_backend?: string;
+  subsystems?: Record<string, string>;
+  metrics?: Record<string, number>;
+}
+
+export interface SpendingDayPoint {
+  day_label: string;
+  date: string;
+  amount_minor: number;
+  tx_count: number;
+}
+
+export interface SpendingCategoryBreakdown {
+  category: string;
+  amount_minor: number;
+  percentage: number;
+  color_token: string;
+}
+
+export interface SpendingAnalyticsResponse {
+  currency: string;
+  total_7d_minor: number;
+  daily_average_minor: number;
+  active_subscriptions_monthly_minor: number;
+  frozen_subscriptions_monthly_minor: number;
+  remaining_to_live_minor: number;
+  daily_series: SpendingDayPoint[];
+  categories: SpendingCategoryBreakdown[];
+}
+
+export interface LedgerTransferPayload {
+  recipient_name: string;
+  amount_minor: number;
+  currency?: string;
+  memo?: string;
+  category?: string;
+  idempotency_key?: string;
+}
+
+export interface LedgerBalancesDto {
+  checking_minor: number;
+  vault_reserved_minor: number;
+  remaining_to_live_minor: number;
+  currency: string;
+}
+
+export interface LedgerTransferResponse {
+  transfer_id: string;
+  recipient_name: string;
+  amount_minor: number;
+  currency: string;
+  memo?: string | null;
+  receipt_hash: string;
+  signature_hex: string;
+  device_pubkey_hex: string;
+  journal_entry_id: string;
+  settled_at: string;
+  ledger_balanced: boolean;
+  balances: LedgerBalancesDto;
+  master_deck: MasterDeckState;
+}
+
+export interface CardSnapshotResponse {
+  id: string;
+  share_url: string;
+  source?: string;
+  pinned?: boolean;
+  created_at: string;
+  card: CardSchema;
+}
+
+export interface FxRatesResponse {
+  base: string;
+  source: string;
+  live: boolean;
+  updated_at: string;
+  rates: Record<string, number>;
+}
+
+
+

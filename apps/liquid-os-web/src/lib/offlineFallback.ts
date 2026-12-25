@@ -1,34 +1,52 @@
 import { buildSimulatedLcbpFrame, parseLcbpHex } from './lcbp';
 import { rebalanceSplitExact } from './format';
-import type {
-  AutonomyDomainKey,
-  BootstrapResponse,
-  CardSchema,
-  CreateRoutinePayload,
-  IntentResponse,
-  JournalEntry,
-  LcbpHeaderDto,
-  LedgerJournalResponse,
-  MasterDeckState,
-  MutateResponse,
-  NewProjectPayload,
-  P2pChallengeResponse,
-  PayExecuteResponse,
-  ProactiveRoutineDto,
-  RoutineMutationResponse,
-  RoutineRunResponse,
-  RoutinesListResponse,
-  ShareResponse,
-  SharedCardResponse,
-  SingleUseCardResponse,
-  SubscriptionControlResponse,
-  TimelineActionResponse,
-  ToggleProjectResponse,
-  UpdatePreferencesPayload,
-  UpdatePreferencesResponse,
-  UserPreferences,
-  VisionResponse,
-  VisionSceneId,
+import {
+  buildOfflineWeatherWidget,
+  convertCurrency,
+  CURRENCY_MAP,
+  evaluateSafeMath,
+  findQuizCategory,
+  getDefaultRatesPerEur,
+  resolveOfflineKnowledge,
+  type SupportedCurrency,
+} from './generativeCatalog';
+import {
+  normalizeSubscriptionStatus,
+  type AutonomyDomainKey,
+  type BootstrapResponse,
+  type CardSchema,
+  type CardSnapshotResponse,
+  type CreateRoutinePayload,
+  type FxRatesResponse,
+  type HealthStatusResponse,
+  type IntentResponse,
+  type JournalEntry,
+  type LcbpHeaderDto,
+  type LedgerJournalResponse,
+  type LedgerTransferPayload,
+  type LedgerTransferResponse,
+  type MasterDeckState,
+  type MutateResponse,
+  type NewProjectPayload,
+  type P2pChallengeResponse,
+  type PayExecuteResponse,
+  type ProactiveRoutineDto,
+  type RoutineMutationResponse,
+  type RoutineRunResponse,
+  type RoutinesListResponse,
+  type ShareResponse,
+  type SharedCardResponse,
+  type SingleUseCardResponse,
+  type SpendingAnalyticsResponse,
+  type SubscriptionControlResponse,
+  type TimelineActionResponse,
+  type ToggleProjectResponse,
+  type UpdatePreferencesPayload,
+  type UpdatePreferencesResponse,
+  type UserPreferences,
+  type VaultPayData,
+  type VisionResponse,
+  type VisionSceneId,
 } from './types';
 
 const SHARE_STORAGE_PREFIX = 'liquid_os_shared_card_';
@@ -414,6 +432,281 @@ export function fallbackIntent(input: string): IntentResponse {
   const q = input.trim().toLowerCase();
   const cardId = ++nextCardId;
   const nowSec = Math.floor(Date.now() / 1000);
+
+  // 0.0 Météo ("météo paris", "meteo tokyo", "pluie")
+  if (q.includes('météo') || q.includes('meteo') || q.includes('temps qu') || q.includes('prévision') || q.includes('prevision')) {
+    const cityCandidate = input
+      .replace(/\b(météo|meteo|temps|prévisions|previsions|à|a|sur|pour|aujourd['’]hui|demain)\b/gi, '')
+      .trim();
+    const weather = buildOfflineWeatherWidget(cityCandidate || 'Paris');
+    const card: CardSchema = {
+      card_id: cardId,
+      title: `Météo • ${weather.city}`,
+      subtitle: `${weather.condition} · ${weather.temp_c}°C`,
+      layer: 'EphemeralStack',
+      tone: 'Action',
+      ttl_seconds: 900,
+      revision: 1,
+      nodes: [{ WeatherWidget: weather }],
+    };
+    const env = makeFrameEnvelope(0x01, card);
+    return {
+      card,
+      tier: 'En direct',
+      latency_ms: 14,
+      lcbp_frame_hex: env.hex,
+      lcbp_header: env.header,
+      lcbp_size_bytes: env.lcbpBytes,
+      json_size_bytes: env.jsonBytes,
+    };
+  }
+
+  // 0.1 Quiz Multi-Catégories ("quiz", "quiz sciences", "quiz histoire", etc.)
+  if (q.includes('quiz') || q.includes('quizz')) {
+    const pack = findQuizCategory(q);
+    const card: CardSchema = {
+      card_id: cardId,
+      title: `Quiz • ${pack.label}`,
+      subtitle: '5 catégories · Série & score en direct',
+      layer: 'EphemeralStack',
+      tone: 'Action',
+      ttl_seconds: 1800,
+      revision: 1,
+      nodes: [
+        {
+          QuizCard: {
+            topic: pack.label,
+            mode: 'quiz',
+            intro: pack.intro,
+            questions: pack.questions,
+          },
+        },
+      ],
+    };
+    const env = makeFrameEnvelope(0x01, card);
+    return {
+      card,
+      tier: 'Instantané',
+      latency_ms: 9,
+      lcbp_frame_hex: env.hex,
+      lcbp_header: env.header,
+      lcbp_size_bytes: env.lcbpBytes,
+      json_size_bytes: env.jsonBytes,
+    };
+  }
+
+  // 0.2 Convertisseur de devises FX ("100 eur en usd", "500 eur en xof", "devises", "convertir")
+  const fxMatch = q.match(
+    /(\d+(?:[.,]\d+)?)\s*(€|eur|euros?|\$|usd|dollars?|£|gbp|chf|¥|jpy|yen|xof|fcfa|cfa)\s*(?:en|to|->|vers|=)\s*(€|eur|euros?|\$|usd|dollars?|£|gbp|chf|¥|jpy|yen|xof|fcfa|cfa)/i
+  );
+  if (fxMatch || q.includes('devise') || q.includes('convertir') || q.includes('taux de change')) {
+    const mapCode = (tok?: string): SupportedCurrency => {
+      const t = (tok ?? '').toLowerCase();
+      if (t.includes('usd') || t.includes('$') || t.includes('dollar')) return 'USD';
+      if (t.includes('gbp') || t.includes('£')) return 'GBP';
+      if (t.includes('chf')) return 'CHF';
+      if (t.includes('jpy') || t.includes('¥') || t.includes('yen')) return 'JPY';
+      if (t.includes('xof') || t.includes('cfa')) return 'XOF';
+      return 'EUR';
+    };
+    const amount = fxMatch ? parseFloat(fxMatch[1].replace(',', '.')) : 100;
+    const fromCode = fxMatch ? mapCode(fxMatch[2]) : 'EUR';
+    const toCode = fxMatch ? mapCode(fxMatch[3]) : 'USD';
+    const { result, unitRate } = convertCurrency(amount, fromCode, toCode);
+    const toMeta = CURRENCY_MAP[toCode];
+    const fromMeta = CURRENCY_MAP[fromCode];
+    const formattedResult = new Intl.NumberFormat('fr-FR', {
+      minimumFractionDigits: toMeta.decimals,
+      maximumFractionDigits: toMeta.decimals,
+    }).format(result);
+
+    const card: CardSchema = {
+      card_id: cardId,
+      title: `Devises • ${fromCode} → ${toCode}`,
+      subtitle: `Taux de référence · 1 ${fromCode} = ${unitRate.toFixed(toMeta.decimals === 0 ? 2 : 4)} ${toCode}`,
+      layer: 'EphemeralStack',
+      tone: 'Finance',
+      ttl_seconds: 900,
+      revision: 1,
+      nodes: [
+        {
+          CalculatorCard: {
+            title: `Conversion ${fromMeta.label} → ${toMeta.label}`,
+            expression: `${amount} ${fromCode} → ${toCode}`,
+            result_display: `${formattedResult} ${toMeta.symbol}`,
+            unit: toCode,
+            mode: 'currency',
+            formula_steps: [
+              `Montant saisi : ${amount} ${fromCode}`,
+              `Taux appliqué : 1 ${fromCode} = ${unitRate.toFixed(4)} ${toCode}`,
+              `Résultat net : ${formattedResult} ${toMeta.symbol}`,
+            ],
+            sliders: [
+              {
+                id: 'amount',
+                label: `Montant (${fromCode})`,
+                value: Math.min(5000, Math.max(10, Math.round(amount))),
+                min: 10,
+                max: Math.max(2000, Math.round(amount * 3)),
+                step: 10,
+                unit: fromMeta.symbol,
+              },
+            ],
+          },
+        },
+      ],
+    };
+    const env = makeFrameEnvelope(0x01, card);
+    return {
+      card,
+      tier: 'En direct',
+      latency_ms: 12,
+      lcbp_frame_hex: env.hex,
+      lcbp_header: env.header,
+      lcbp_size_bytes: env.lcbpBytes,
+      json_size_bytes: env.jsonBytes,
+    };
+  }
+
+  // 0.3 Simulateur de crédit & Calculatrice intelligente
+  const mathEval = /^[0-9+\-*/().,%\s×÷^]+$/.test(q) && /[+\-*/×÷^%]/.test(q) ? evaluateSafeMath(q) : null;
+  if (
+    mathEval !== null ||
+    q.includes('crédit') ||
+    q.includes('credit') ||
+    q.includes('prêt') ||
+    q.includes('pret') ||
+    q.includes('calcul')
+  ) {
+    if (mathEval !== null) {
+      const formatted = new Intl.NumberFormat('fr-FR', { maximumFractionDigits: 4 }).format(mathEval);
+      const card: CardSchema = {
+        card_id: cardId,
+        title: 'Calculatrice intelligente',
+        subtitle: 'Calcul exact & convertisseur de devises intégré',
+        layer: 'EphemeralStack',
+        tone: 'Action',
+        ttl_seconds: 900,
+        revision: 1,
+        nodes: [
+          {
+            CalculatorCard: {
+              title: 'Calculatrice & Devises',
+              expression: input.trim(),
+              result_display: formatted,
+              unit: null,
+              mode: 'math',
+              formula_steps: [`Expression : ${input.trim()}`, `Résultat exact : ${formatted}`],
+              sliders: [],
+            },
+          },
+        ],
+      };
+      const env = makeFrameEnvelope(0x01, card);
+      return {
+        card,
+        tier: 'Instantané',
+        latency_ms: 6,
+        lcbp_frame_hex: env.hex,
+        lcbp_header: env.header,
+        lcbp_size_bytes: env.lcbpBytes,
+        json_size_bytes: env.jsonBytes,
+      };
+    }
+
+    const nums = q.match(/\d+(?:[.,]\d+)?/g)?.map((s) => parseFloat(s.replace(',', '.'))) ?? [];
+    const principal = nums[0] && nums[0] >= 1000 ? nums[0] : 250000;
+    const years = nums[1] && nums[1] >= 1 && nums[1] <= 35 ? nums[1] : 20;
+    const rate = nums[2] && nums[2] > 0 && nums[2] < 20 ? nums[2] : 3.5;
+    const r = rate / 100 / 12;
+    const n = years * 12;
+    const monthly = (principal * r) / (1 - Math.pow(1 + r, -n));
+    const card: CardSchema = {
+      card_id: cardId,
+      title: 'Simulateur de crédit',
+      subtitle: 'Curseurs temps réel & convertisseur de devises',
+      layer: 'EphemeralStack',
+      tone: 'Finance',
+      ttl_seconds: 1200,
+      revision: 1,
+      nodes: [
+        {
+          CalculatorCard: {
+            title: 'Crédit immobilier',
+            expression: `${principal.toLocaleString('fr-FR')} € · ${years} ans · ${rate} %`,
+            result_display: `${monthly.toFixed(2).replace('.', ',')} €`,
+            unit: '/mois',
+            mode: 'loan',
+            formula_steps: [
+              `Capital emprunté : ${principal.toLocaleString('fr-FR')} €`,
+              `Durée : ${years} ans (${n} mensualités)`,
+              `Taux annuel nominal : ${rate} %`,
+            ],
+            sliders: [
+              { id: 'principal', label: 'Capital emprunté', value: principal, min: 50000, max: 600000, step: 5000, unit: '€' },
+              { id: 'years', label: 'Durée', value: years, min: 5, max: 30, step: 1, unit: 'ans' },
+              { id: 'rate', label: 'Taux annuel', value: rate, min: 1, max: 7, step: 0.1, unit: '%' },
+            ],
+          },
+        },
+      ],
+    };
+    const env = makeFrameEnvelope(0x01, card);
+    return {
+      card,
+      tier: 'Instantané',
+      latency_ms: 8,
+      lcbp_frame_hex: env.hex,
+      lcbp_header: env.header,
+      lcbp_size_bytes: env.lcbpBytes,
+      json_size_bytes: env.jsonBytes,
+    };
+  }
+
+  // 0.4 Savoir & Encyclopédie ("c'est quoi", "qui est", "savoir", "champs-élysées", "tokyo", "macron")
+  if (
+    q.includes("c'est quoi") ||
+    q.includes('c’est quoi') ||
+    q.includes('qui est') ||
+    q.includes('savoir') ||
+    q.includes('champs') ||
+    q.includes('tokyo') ||
+    q.includes('macron') ||
+    q.includes('explique')
+  ) {
+    const entry = resolveOfflineKnowledge(input);
+    const nodes: CardSchema['nodes'] = [{ KnowledgeCard: entry }];
+    if (entry.comparison_table) {
+      nodes.push({
+        DataTable: {
+          caption: entry.comparison_table.caption,
+          columns: entry.comparison_table.headers,
+          rows: entry.comparison_table.rows,
+          highlight_row: 0,
+        },
+      });
+    }
+    const card: CardSchema = {
+      card_id: cardId,
+      title: entry.entity_title,
+      subtitle: entry.subtitle,
+      layer: 'EphemeralStack',
+      tone: 'Neutral',
+      ttl_seconds: 1800,
+      revision: 1,
+      nodes,
+    };
+    const env = makeFrameEnvelope(0x01, card);
+    return {
+      card,
+      tier: 'En direct',
+      latency_ms: 18,
+      lcbp_frame_hex: env.hex,
+      lcbp_header: env.header,
+      lcbp_size_bytes: env.lcbpBytes,
+      json_size_bytes: env.jsonBytes,
+    };
+  }
 
   // 0a. Bilan du Jour ("ma journée", "bilan", "résumé", "aujourd'hui")
   if (
@@ -1348,8 +1641,32 @@ export function fallbackControlSubscription(
 ): SubscriptionControlResponse {
   const idx = localState.vault_pay.subscriptions.findIndex((s) => s.id === subId);
   const target = idx >= 0 ? localState.vault_pay.subscriptions[idx] : localState.vault_pay.subscriptions[0];
+  const prevNorm = normalizeSubscriptionStatus(target.status);
+  const prevEffective =
+    prevNorm.type === 'frozen'
+      ? 0
+      : prevNorm.type === 'capped'
+        ? Math.min(target.amount_minor, prevNorm.limit_minor ?? target.amount_minor)
+        : target.amount_minor;
+
   target.status =
     status === 'capped' ? { type: 'capped', limit_minor: limitMinor ?? target.amount_minor } : { type: status };
+
+  const nextNorm = normalizeSubscriptionStatus(target.status);
+  const nextEffective =
+    nextNorm.type === 'frozen'
+      ? 0
+      : nextNorm.type === 'capped'
+        ? Math.min(target.amount_minor, nextNorm.limit_minor ?? target.amount_minor)
+        : target.amount_minor;
+
+  const delta = nextEffective - prevEffective;
+  localState.vault_pay.vault_reserved_minor = Math.max(0, localState.vault_pay.vault_reserved_minor + delta);
+  localState.vault_pay.remaining_to_live_minor = Math.max(
+    0,
+    localState.vault_pay.checking_minor - localState.vault_pay.vault_reserved_minor
+  );
+
   return {
     subscription: structuredClone(target),
     master_deck: structuredClone(localState),
@@ -1664,4 +1981,255 @@ export function fallbackRoutineRun(routineId: string): RoutineRunResponse {
     master_deck: structuredClone(localState),
   };
 }
+
+// ============================================================================
+// v0.5.0 Offline Fallbacks: Health, Spending Analytics, Ledger Transfer,
+// Card Snapshots (/api/v1/cards/:id), and FX Rates
+// ============================================================================
+
+export function fallbackHealth(): HealthStatusResponse {
+  return {
+    status: 'ok',
+    service: 'liquid-gateway',
+    version: '0.5.0',
+    ledger_balanced: true,
+    uptime_seconds: 0,
+    active_sessions: 1,
+    active_ws_connections: 0,
+    storage_backend: 'local',
+    subsystems: {
+      ledger: 'ok',
+      auth: 'ok',
+      ai_router: 'ok',
+      proactive: 'ok',
+    },
+  };
+}
+
+const DAY_LABELS_FR = ['Lun', 'Mar', 'Mer', 'Jeu', 'Ven', 'Sam', 'Dim'];
+
+/**
+ * Derives a crisp 7-day spending sparkline & category breakdown live from
+ * the current VaultPayData (recalculates immediately when subscriptions are
+ * frozen/unfrozen/capped or transfers/payments are executed).
+ */
+export function computeSpendingAnalyticsFromVault(vault: VaultPayData): SpendingAnalyticsResponse {
+  let activeSubsMinor = 0;
+  let frozenSubsMinor = 0;
+  for (const sub of vault.subscriptions) {
+    const norm = normalizeSubscriptionStatus(sub.status);
+    if (norm.type === 'frozen') {
+      frozenSubsMinor += sub.amount_minor;
+    } else if (norm.type === 'capped') {
+      activeSubsMinor += Math.min(sub.amount_minor, norm.limit_minor ?? sub.amount_minor);
+    } else {
+      activeSubsMinor += sub.amount_minor;
+    }
+  }
+
+  // Weekly amortized share of active subscriptions + recent transactions
+  const weeklySubShare = Math.round(activeSubsMinor / 4);
+  const recentTxSum = vault.recent_transactions.reduce((acc, tx) => acc + Math.max(0, tx.amount_minor), 0);
+  const extraTodayMinor = Math.max(0, recentTxSum - 1230); // baseline initial tx sum is 680 + 550 = 1230
+
+  const now = new Date();
+  const baseSeries = [3840, 2910, 4480, 3190, 5260, 2640, 1230];
+  // Distribute active subscription weekly share onto day 2 (Mer) & day 4 (Ven) so freezing moves the curve visibly
+  const subHalf = Math.round(weeklySubShare * 0.55);
+  const subRest = Math.max(0, weeklySubShare - subHalf);
+
+  const daily_series = baseSeries.map((base, idx) => {
+    const d = new Date(now.getTime() - (6 - idx) * 86_400_000);
+    const dayIdx = (d.getDay() + 6) % 7;
+    let amount = base;
+    let txCount = idx === 6 ? vault.recent_transactions.length : idx % 2 === 0 ? 3 : 2;
+    if (idx === 2) amount += subHalf;
+    if (idx === 4) amount += subRest;
+    if (idx === 6) amount += extraTodayMinor;
+    return {
+      day_label: idx === 6 ? 'Auj.' : DAY_LABELS_FR[dayIdx],
+      date: d.toISOString().slice(0, 10),
+      amount_minor: Math.max(0, amount),
+      tx_count: Math.max(1, txCount),
+    };
+  });
+
+  const total7d = daily_series.reduce((sum, p) => sum + p.amount_minor, 0);
+  const dailyAvg = Math.round(total7d / 7);
+
+  // Category aggregation reflecting live transfers & subscription status
+  const catBuckets: Record<string, { amount: number; color: string }> = {
+    Restauration: { amount: 8940, color: 'emerald' },
+    Transports: { amount: 4620, color: 'cyan' },
+    Abonnements: { amount: Math.max(0, weeklySubShare + 1490), color: 'violet' },
+    Quotidien: { amount: 4180, color: 'amber' },
+  };
+
+  for (const tx of vault.recent_transactions) {
+    if (tx.id === 'tx-01' || tx.id === 'tx-02') continue;
+    const catLower = `${tx.category} ${tx.merchant_name}`.toLowerCase();
+    if (catLower.includes('transfer') || catLower.includes('p2p')) {
+      if (!catBuckets.Transferts) {
+        catBuckets.Transferts = { amount: 0, color: 'blue' };
+      }
+      catBuckets.Transferts.amount += tx.amount_minor;
+    } else if (catLower.includes('resto') || catLower.includes('bistro') || catLower.includes('café') || catLower.includes('boulangerie')) {
+      catBuckets.Restauration.amount += tx.amount_minor;
+    } else if (catLower.includes('ratp') || catLower.includes('taxi') || catLower.includes('transport') || catLower.includes('navigo')) {
+      catBuckets.Transports.amount += tx.amount_minor;
+    } else {
+      catBuckets.Quotidien.amount += tx.amount_minor;
+    }
+  }
+
+  const catTotal = Math.max(
+    1,
+    Object.values(catBuckets).reduce((acc, item) => acc + item.amount, 0)
+  );
+
+  const categories = Object.entries(catBuckets)
+    .filter(([, item]) => item.amount > 0)
+    .sort((a, b) => b[1].amount - a[1].amount)
+    .slice(0, 4)
+    .map(([category, item]) => ({
+      category,
+      amount_minor: item.amount,
+      percentage: Math.round((item.amount / catTotal) * 1000) / 10,
+      color_token: item.color,
+    }));
+
+  return {
+    currency: vault.currency || 'EUR',
+    total_7d_minor: total7d,
+    daily_average_minor: dailyAvg,
+    active_subscriptions_monthly_minor: activeSubsMinor,
+    frozen_subscriptions_monthly_minor: frozenSubsMinor,
+    remaining_to_live_minor: vault.remaining_to_live_minor,
+    daily_series,
+    categories,
+  };
+}
+
+export function fallbackSpendingAnalytics(vault?: VaultPayData): SpendingAnalyticsResponse {
+  return computeSpendingAnalyticsFromVault(vault ?? localState.vault_pay);
+}
+
+export function fallbackLedgerTransfer(payload: LedgerTransferPayload): LedgerTransferResponse {
+  const amountMinor = Math.max(100, Math.round(payload.amount_minor));
+  const currency = payload.currency || localState.vault_pay.currency || 'EUR';
+  const recipient = capitalizeWord(payload.recipient_name.trim() || 'Camille');
+  const transferId = `trf_${Date.now().toString(36)}`;
+  const entryId = `je-trf-${Date.now().toString(36)}`;
+
+  localState.vault_pay.checking_minor = Math.max(0, localState.vault_pay.checking_minor - amountMinor);
+  localState.vault_pay.remaining_to_live_minor = Math.max(
+    0,
+    localState.vault_pay.remaining_to_live_minor - amountMinor
+  );
+  localState.vault_pay.recent_transactions.unshift({
+    id: `tx-${Date.now()}`,
+    merchant_name: recipient,
+    amount_minor: amountMinor,
+    currency,
+    timestamp: 'À l’instant',
+    category: payload.category || 'Transfert',
+  });
+
+  const journalEntry: JournalEntry = {
+    id: entryId,
+    entry_type: 'P2P_TRANSFER',
+    reference_id: transferId,
+    description: payload.memo ? `Transfert à ${recipient} · ${payload.memo}` : `Transfert instantané à ${recipient}`,
+    created_at_epoch: Math.floor(Date.now() / 1000),
+    lines: [
+      {
+        id: `${entryId}-1`,
+        entry_id: entryId,
+        account: `recipient:${recipient.toLowerCase().replace(/\s+/g, '_')}`,
+        owner_id: 'recipient',
+        direction: 'DEBIT',
+        amount_minor: amountMinor,
+        currency,
+      },
+      {
+        id: `${entryId}-2`,
+        entry_id: entryId,
+        account: 'user:checking',
+        owner_id: 'u-primary',
+        direction: 'CREDIT',
+        amount_minor: amountMinor,
+        currency,
+      },
+    ],
+  };
+  localJournal.unshift(journalEntry);
+
+  const hashBase = `${transferId}${amountMinor}${recipient}`.replace(/[^a-z0-9]/gi, '').padEnd(64, 'a7f3e9c1');
+  return {
+    transfer_id: transferId,
+    recipient_name: recipient,
+    amount_minor: amountMinor,
+    currency,
+    memo: payload.memo ?? null,
+    receipt_hash: hashBase.slice(0, 64),
+    signature_hex: 'a94f3c8e72b109d4e5f6a1b2c3d4e5f6890123456789abcdef0123456789abcd'.repeat(2),
+    device_pubkey_hex: '4b89f2c1a07e3d945f2c8b11a6e904d2f3c7189b5e4a2d10c9f8b7a6e5d4c3b2',
+    journal_entry_id: entryId,
+    settled_at: new Date().toISOString(),
+    ledger_balanced: true,
+    balances: {
+      checking_minor: localState.vault_pay.checking_minor,
+      vault_reserved_minor: localState.vault_pay.vault_reserved_minor,
+      remaining_to_live_minor: localState.vault_pay.remaining_to_live_minor,
+      currency,
+    },
+    master_deck: structuredClone(localState),
+  };
+}
+
+export function fallbackSaveCardSnapshot(card: CardSchema, pinned = false): CardSnapshotResponse {
+  const id = `crd_${card.card_id}_${Math.random().toString(36).slice(2, 7)}`;
+  const createdAt = new Date().toISOString();
+  const payload: SharedCardResponse = {
+    share_id: id,
+    card,
+    created_at: createdAt,
+  };
+  try {
+    localStorage.setItem(`${SHARE_STORAGE_PREFIX}${id}`, JSON.stringify(payload));
+  } catch {
+    // Ignore storage errors
+  }
+  return {
+    id,
+    share_url: `/card/${id}`,
+    source: 'web',
+    pinned,
+    created_at: createdAt,
+    card,
+  };
+}
+
+export function fallbackGetCardSnapshot(id: string): CardSnapshotResponse {
+  const existing = fallbackGetSharedCard(id);
+  return {
+    id: existing.share_id,
+    share_url: `/card/${existing.share_id}`,
+    source: 'local',
+    pinned: false,
+    created_at: existing.created_at,
+    card: existing.card,
+  };
+}
+
+export function fallbackFxRates(): FxRatesResponse {
+  return {
+    base: 'EUR',
+    source: 'reference_ecb',
+    live: false,
+    updated_at: new Date().toISOString(),
+    rates: getDefaultRatesPerEur(),
+  };
+}
+
 
