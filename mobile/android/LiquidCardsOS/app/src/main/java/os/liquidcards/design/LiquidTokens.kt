@@ -40,6 +40,9 @@ enum class SemanticTone {
  */
 object LiquidTokens {
     object Colors {
+        /** Deepest OLED Obsidian Void background (`#060913`) */
+        val CanvasBackgroundDeep = Color(0xFF060913)
+
         /** Deep Night Blue canvas background (`#0A0F1D`) */
         val CanvasBackground = Color(0xFF0A0F1D)
 
@@ -57,6 +60,14 @@ object LiquidTokens {
 
         /** Secondary metadata & captions (`#94A3B8`) */
         val TextSecondary = Color(0xFF94A3B8)
+
+        /** Restrained whisper copy for the Living Void (`#8FA2BE`) */
+        val TextWhisper = Color(0xFF8FA2BE)
+
+        /** Living Orb procedural caustics palette */
+        val OrbSapphire = Color(0xFF2563EB)
+        val OrbCyan = Color(0xFF38BDF8)
+        val OrbEmerald = Color(0xFF10B981)
 
         /** Functional Accent: Electric Blue (`#3B82F6`) — primary actions & spatial */
         val AccentAction = Color(0xFF3B82F6)

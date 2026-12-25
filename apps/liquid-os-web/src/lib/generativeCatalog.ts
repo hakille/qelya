@@ -557,10 +557,50 @@ export const KNOWLEDGE_CATALOG: Record<string, RichKnowledgeEntry> = {
       ],
     },
   },
+  marie_curie: {
+    entity_title: 'Marie Curie',
+    category_badge: 'Sciences · Double Prix Nobel',
+    subtitle: 'Physicienne et chimiste polono-française (1867–1934)',
+    summary:
+      'Née Maria Skłodowska à Varsovie en 1867, Marie Curie est pionnière dans l’étude de la radioactivité. Elle est la première femme à recevoir un prix Nobel et la seule personne de l’histoire lauréate dans deux disciplines scientifiques distinctes (Physique 1903, Chimie 1911).',
+    image_key: null,
+    source_badge: 'Wikipédia · Données vérifiées',
+    key_facts: [
+      { label: 'Naissance', value: '7 nov. 1867 (Varsovie)' },
+      { label: 'Découvertes', value: 'Polonium & Radium' },
+      { label: 'Prix Nobel', value: 'Physique 1903 · Chimie 1911' },
+      { label: 'Panthéon', value: 'Entrée en 1995' },
+    ],
+    sections: [
+      {
+        heading: 'Travaux majeurs',
+        body: 'Avec Pierre Curie, elle isole deux nouveaux éléments radioactifs, le polonium et le radium, et forge le terme de « radioactivité ». Ses recherches ouvrent la voie à la physique nucléaire et à la radiothérapie moderne.',
+      },
+      {
+        heading: 'Héritage scientifique',
+        body: 'Première femme professeure à la Sorbonne et fondatrice de l’Institut du radium à Paris (aujourd’hui Institut Curie), elle organise également les « Petites Curies », unités mobiles de radiologie durant la Première Guerre mondiale.',
+      },
+    ],
+    sources: [
+      { title: 'Marie Curie', domain: 'fr.wikipedia.org' },
+      { title: 'Musée Curie — Paris', domain: 'musee.curie.fr' },
+    ],
+    comparison_table: {
+      caption: 'Repères chronologiques',
+      headers: ['Année', 'Distinction / Étape'],
+      rows: [
+        ['1898', 'Découverte du polonium et du radium'],
+        ['1903', 'Prix Nobel de physique (avec Pierre Curie & Henri Becquerel)'],
+        ['1911', 'Prix Nobel de chimie (isolation du radium)'],
+        ['1995', 'Transfert des cendres au Panthéon de Paris'],
+      ],
+    },
+  },
 };
 
 export function resolveOfflineKnowledge(query: string): RichKnowledgeEntry {
   const q = query.toLowerCase();
+  if (q.includes('marie curie') || q.includes('curie')) return KNOWLEDGE_CATALOG.marie_curie;
   if (q.includes('tokyo') || q.includes('japon')) return KNOWLEDGE_CATALOG.tokyo;
   if (q.includes('macron') || q.includes('président') || q.includes('president')) {
     return KNOWLEDGE_CATALOG.emmanuel_macron;

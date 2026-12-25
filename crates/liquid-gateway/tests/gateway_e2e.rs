@@ -2081,7 +2081,7 @@ async fn v05_health_metrics_security_headers_and_ws_lcbp_roundtrip() {
     assert!(health_res.headers().contains_key("x-ratelimit-remaining"));
 
     let health: HealthResponse = health_res.json().await.unwrap();
-    assert_eq!(health.version, "0.5.0");
+    assert_eq!(health.version, "0.6.0");
     assert!(health.ledger_balanced);
     assert!(health.active_sessions >= 1);
     assert_eq!(health.storage_backend, "in_memory");
@@ -2432,3 +2432,128 @@ async fn v05_sliding_window_rate_limit_headers_and_postgres_storage_hook() {
         .unwrap();
     assert_eq!(probe.status(), StatusCode::OK);
 }
+
+#[tokio::test]
+async fn v06_pure_intent_surface_directives_rest_and_ws_and_version() {
+    let (addr, _state) = spawn_test_http_server(GatewayConfig {
+        http_port: 0,
+        quic_port: 0,
+        ..GatewayConfig::default()
+    })
+    .await;
+    let base = format!("http://{addr}");
+    let client = reqwest::Client::new();
+
+    // 1. GET /api/v1/health reports version 0.6.0
+    let health: HealthResponse = client
+        .get(format!("{base}/api/v1/health"))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(health.version, "0.6.0");
+    assert_eq!(health.status, "ok");
+
+    // 2. REST POST /api/v1/intent verifies all 5 surface_directive values
+    for (input, expected_directive) in [
+        ("voir mon compte en banque", "bank"),
+        ("mon solde", "bank"),
+        ("mes abonnements", "bank"),
+        ("dépenses", "bank"),
+        ("mon agenda", "timeline"),
+        ("mes rendez-vous", "timeline"),
+        ("focus", "timeline"),
+        ("mes projets", "projects"),
+        ("mes tâches", "projects"),
+        ("todo", "projects"),
+        ("autour de moi", "nearby"),
+        ("carte du quartier", "nearby"),
+        ("café autour", "nearby"),
+        ("efface l'écran", "clear"),
+        ("ferme", "clear"),
+        ("retour au calme", "clear"),
+        ("accueil", "clear"),
+    ] {
+        let raw: serde_json::Value = client
+            .post(format!("{base}/api/v1/intent"))
+            .json(&serde_json::json!({ "input": input }))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(
+            raw["surface_directive"].as_str(),
+            Some(expected_directive),
+            "REST /api/v1/intent for '{input}' must return surface_directive='{expected_directive}'"
+        );
+        let typed: IntentResponse = serde_json::from_value(raw).unwrap();
+        assert_eq!(typed.surface_directive.as_deref(), Some(expected_directive));
+        assert_eq!(typed.lcbp_header.frame_type, "CARD_INIT");
+        CardValidator::validate(&typed.card).unwrap();
+    }
+
+    // 3. Generative cards MUST omit surface_directive (backward-compatible JSON & None)
+    for gen_input in [
+        "c'est quoi la météo",
+        "envoyer 25€ à Camille",
+        "(1250 * 1.2) / 3",
+        "qui est emmanuel macron",
+        "quiz histoire",
+    ] {
+        let raw: serde_json::Value = client
+            .post(format!("{base}/api/v1/intent"))
+            .json(&serde_json::json!({ "input": gen_input }))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(
+            raw.get("surface_directive").is_none(),
+            "generative intent '{gen_input}' must omit surface_directive from JSON payload"
+        );
+        let typed: IntentResponse = serde_json::from_value(raw).unwrap();
+        assert_eq!(typed.surface_directive, None);
+        CardValidator::validate(&typed.card).unwrap();
+    }
+
+    // 4. WebSocket RPC /ws/lcbp carries surface_directive cleanly alongside binary LCBP frames
+    let ws_url = format!("ws://{addr}/ws/lcbp");
+    let (mut ws, _) = tokio_tungstenite::connect_async(&ws_url).await.unwrap();
+    let _welcome_bin = ws.next().await.unwrap().unwrap();
+    let _welcome_txt = ws.next().await.unwrap().unwrap();
+
+    for (req_id, input, expected) in [
+        ("v06-bank", "voir mon compte en banque", Some("bank")),
+        ("v06-nearby", "autour de moi", Some("nearby")),
+        ("v06-clear", "efface", Some("clear")),
+        ("v06-weather", "c'est quoi la météo", None),
+    ] {
+        let (frames, rpc) = ws_rpc(
+            &mut ws,
+            serde_json::json!({
+                "req_id": req_id,
+                "type": "intent",
+                "input": input
+            }),
+        )
+        .await;
+        assert!(rpc.ok, "WS intent '{input}' failed: {:?}", rpc.error);
+        assert!(!frames.is_empty());
+        let resp: IntentResponse = serde_json::from_value(rpc.data.unwrap()).unwrap();
+        assert_eq!(resp.surface_directive.as_deref(), expected);
+        CardValidator::validate(&resp.card).unwrap();
+    }
+}
+

@@ -1,206 +1,45 @@
 import SwiftUI
 import UIKit
 
-/// Layer A — Permanent Consumer Master Deck.
-/// 4 horizontal physics-snapping OLED cards with zero tab bars and zero developer jargon:
-/// 1. Argent (Budget Pace Arc, 3D-tilting OLED Titanium Virtual Card, QuickPay, Subscriptions Shield with Cap Slider, Digital Receipts)
-/// 2. Temps (Ambient next-moment + weather strip, RER A delay with iMessage-style sent bubble, + Ajouter un moment)
-/// 3. Projets (Live 15-min Focus Sprint Timer, real-life consumer projects with radial progress rings, + Nouveau projet)
-/// 4. Autour (Interactive dark OLED Canvas Marais map, category filter pills, floating place preview, live transit, Rentrer chez moi)
+/// On-Demand Full-Canvas Spatial Surfaces for Qelya v0.6.0.
+/// Zero tab bars, zero hub icon bars, zero permanent chrome:
+/// Each surface materializes solely when summoned by user intent:
+/// - `VaultPayMasterCard` (Argent: Budget Pace Arc, 7-day Sparkline, 3D Titanium Virtual Card, QuickPay, Subscriptions Shield, Receipts)
+/// - `LivingTimelineMasterCard` (Temps: Ambient next-moment + weather strip, RER A delay bubble, + Ajouter un moment)
+/// - `ExecutionDeckMasterCard` (Projets: Live 15-min Focus Sprint Timer, projects with radial rings, + Nouveau projet)
+/// - `SpatialRadarMasterCard` (Autour: Interactive dark OLED Marais map, category filters, place preview, live transit)
 public struct MasterDeckView: View {
     @Bindable var store: LiquidCoreStore
-    @State private var scrolledCardId: MasterCardKind? = .vaultPay
 
     public init(store: LiquidCoreStore) {
         self.store = store
     }
 
     public var body: some View {
-        VStack(spacing: 10) {
-            // Minimal Spatial Deck Header + Native Qelya Concept A Emblem + Consumer Hub Triggers
-            HStack(spacing: 7) {
-                Button {
-                    LiquidTokens.Haptics.light()
-                    withAnimation(LiquidTokens.Motion.masterSnap) {
-                        store.activeMasterCard = .vaultPay
-                        scrolledCardId = .vaultPay
-                    }
-                } label: {
-                    QelyaMarkView(size: 22)
-                        .frame(width: 32, height: 32)
-                        .background(Circle().fill(LiquidTokens.Colors.cardSurface))
-                        .overlay(
-                            Circle().strokeBorder(
-                                LiquidTokens.Colors.auroraTint(for: store.activeMasterCard).opacity(0.45),
-                                lineWidth: 1
-                            )
-                        )
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Qelya")
-
-                HStack(spacing: 5) {
-                    ForEach(MasterCardKind.allCases) { kind in
-                        let isActive = store.activeMasterCard == kind
-                        let accent = deckAccent(for: kind)
-                        Button {
-                            LiquidTokens.Haptics.light()
-                            withAnimation(LiquidTokens.Motion.masterSnap) {
-                                store.activeMasterCard = kind
-                                scrolledCardId = kind
-                            }
-                        } label: {
-                            HStack(spacing: 5) {
-                                Image(systemName: kind.iconName)
-                                    .font(.system(size: isActive ? 10 : 11, weight: .semibold))
-                                    .foregroundStyle(isActive ? accent : LiquidTokens.Colors.textSecondary.opacity(0.75))
-                                if isActive {
-                                    Text(kind.title)
-                                        .font(LiquidTokens.Typography.caption.weight(.semibold))
-                                        .foregroundStyle(LiquidTokens.Colors.textPrimary)
-                                }
-                            }
-                            .padding(.horizontal, isActive ? 10 : 7)
-                            .padding(.vertical, 6)
-                            .background(
-                                Capsule().fill(isActive ? LiquidTokens.Colors.cardSurface : Color.clear)
-                            )
-                            .overlay(
-                                Capsule().strokeBorder(
-                                    isActive ? accent.opacity(0.55) : Color.clear,
-                                    lineWidth: LiquidTokens.Layout.borderWidth
-                                )
-                            )
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-
-                Spacer(minLength: 4)
-
-                // Apps Connectées, Autonomie IA, Compte & Passkeys
-                HStack(spacing: 6) {
-                    hubIconButton(
-                        icon: "square.grid.2x2.fill",
-                        accent: LiquidTokens.Colors.accentAction,
-                        badgeCount: 0,
-                        accessibilityLabel: "Apps Connectées"
-                    ) {
-                        store.showConnectedAppsSheet = true
-                    }
-
-                    hubIconButton(
-                        icon: "shield.lefthalf.filled",
-                        accent: store.pendingPermissionCount > 0 ? LiquidTokens.Colors.accentAlert : LiquidTokens.Colors.accentFinance,
-                        badgeCount: store.pendingPermissionCount,
-                        accessibilityLabel: "Autonomie IA"
-                    ) {
-                        store.openAutonomyCenter()
-                    }
-
-                    hubIconButton(
-                        icon: "person.crop.circle.fill",
-                        accent: LiquidTokens.Colors.textPrimary,
-                        badgeCount: 0,
-                        accessibilityLabel: "Compte et Passkeys"
-                    ) {
-                        store.showAuthPasskeySheet = true
-                    }
-                }
-            }
-            .padding(.horizontal, 16)
-
-            // 4-Card Horizontal Physics-Snapping ScrollView with Smooth Bottom Fade Mask
-            ScrollView(.horizontal, showsIndicators: false) {
-                LazyHStack(spacing: 14) {
-                    VaultPayMasterCard(store: store)
-                        .containerRelativeFrame(.horizontal, count: 1, spacing: 14)
-                        .id(MasterCardKind.vaultPay)
-
-                    LivingTimelineMasterCard(store: store)
-                        .containerRelativeFrame(.horizontal, count: 1, spacing: 14)
-                        .id(MasterCardKind.livingTimeline)
-
-                    ExecutionDeckMasterCard(store: store)
-                        .containerRelativeFrame(.horizontal, count: 1, spacing: 14)
-                        .id(MasterCardKind.executionDeck)
-
-                    SpatialRadarMasterCard(store: store)
-                        .containerRelativeFrame(.horizontal, count: 1, spacing: 14)
-                        .id(MasterCardKind.spatialRadar)
-                }
-                .scrollTargetLayout()
-            }
-            .contentMargins(.horizontal, 16, for: .scrollContent)
-            .scrollTargetBehavior(.viewAligned)
-            .scrollPosition(id: $scrolledCardId)
-            .mask(
-                LinearGradient(
-                    gradient: Gradient(stops: [
-                        .init(color: .black, location: 0.0),
-                        .init(color: .black, location: 0.90),
-                        .init(color: .clear, location: 1.0)
-                    ]),
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-            )
-            .onChange(of: scrolledCardId) { _, newValue in
-                if let newValue, store.activeMasterCard != newValue {
-                    withAnimation(LiquidTokens.Motion.masterSnap) {
-                        store.activeMasterCard = newValue
-                    }
-                }
-            }
+        switch store.activeMasterCard {
+        case .vaultPay:
+            VaultPayMasterCard(store: store)
+        case .livingTimeline:
+            LivingTimelineMasterCard(store: store)
+        case .executionDeck:
+            ExecutionDeckMasterCard(store: store)
+        case .spatialRadar:
+            SpatialRadarMasterCard(store: store)
         }
-    }
-
-    @ViewBuilder
-    private func hubIconButton(
-        icon: String,
-        accent: Color,
-        badgeCount: Int,
-        accessibilityLabel: String,
-        action: @escaping () -> Void
-    ) -> some View {
-        Button {
-            LiquidTokens.Haptics.light()
-            action()
-        } label: {
-            ZStack(alignment: .topTrailing) {
-                Image(systemName: icon)
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(accent)
-                    .frame(width: 32, height: 32)
-                    .background(Circle().fill(LiquidTokens.Colors.cardSurface))
-                    .overlay(Circle().strokeBorder(LiquidTokens.Colors.cardBorder, lineWidth: 1))
-
-                if badgeCount > 0 {
-                    Text("\(badgeCount)")
-                        .font(.system(size: 9, weight: .bold).monospacedDigit())
-                        .foregroundStyle(LiquidTokens.Colors.canvasBackground)
-                        .frame(width: 15, height: 15)
-                        .background(Circle().fill(LiquidTokens.Colors.accentAlert))
-                        .offset(x: 3, y: -3)
-                }
-            }
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(accessibilityLabel)
-    }
-
-    private func deckAccent(for kind: MasterCardKind) -> Color {
-        LiquidTokens.Colors.auroraTint(for: kind)
     }
 }
 
-// MARK: - Card 1: Argent (Budget Pace Arc + 3D Titanium Virtual Card + Subscriptions Shield + Receipts)
+// MARK: - Surface 1: Argent (Budget Pace Arc + 3D Titanium Virtual Card + Subscriptions Shield + Receipts)
 
-private struct VaultPayMasterCard: View {
+public struct VaultPayMasterCard: View {
     @Bindable var store: LiquidCoreStore
     @State private var expandedCapSubId: String? = nil
 
-    var body: some View {
+    public init(store: LiquidCoreStore) {
+        self.store = store
+    }
+
+    public var body: some View {
         ScrollView(.vertical, showsIndicators: false) {
             VStack(alignment: .leading, spacing: LiquidTokens.Layout.sectionSpacing) {
                 cardHeader(
@@ -704,18 +543,22 @@ private struct TitaniumVirtualCardView: View {
 
 // MARK: - Card 2: Temps (Ambient Weather Strip + RER A iMessage Preview + Add Moment)
 
-private struct LivingTimelineMasterCard: View {
+public struct LivingTimelineMasterCard: View {
     @Bindable var store: LiquidCoreStore
     @State private var showAddEventSheet: Bool = false
     @State private var newEventTime: String = "16:30"
     @State private var newEventTitle: String = ""
     @State private var newEventLocation: String = ""
 
+    public init(store: LiquidCoreStore) {
+        self.store = store
+    }
+
     private var nextEvent: TimelineEventItem? {
         store.timelineState.events.first(where: { !$0.isCompleted })
     }
 
-    var body: some View {
+    public var body: some View {
         ScrollView(.vertical, showsIndicators: false) {
             VStack(alignment: .leading, spacing: LiquidTokens.Layout.sectionSpacing) {
                 HStack(alignment: .top) {
@@ -989,13 +832,17 @@ private struct LivingTimelineMasterCard: View {
 
 // MARK: - Card 3: Projets (15-min Focus Sprint Timer + Radial Progress Rings + Nouveau Projet)
 
-private struct ExecutionDeckMasterCard: View {
+public struct ExecutionDeckMasterCard: View {
     @Bindable var store: LiquidCoreStore
     @State private var showAddProjectSheet: Bool = false
     @State private var newTitle: String = ""
     @State private var newCategory: String = "Personnel"
     @State private var newNextAction: String = ""
     @State private var newDueHint: String = "Cette semaine"
+
+    public init(store: LiquidCoreStore) {
+        self.store = store
+    }
 
     private var formattedFocusClock: String {
         let mins = store.focusSprintRemainingSeconds / 60
@@ -1008,7 +855,7 @@ private struct ExecutionDeckMasterCard: View {
         return 1.0 - (Double(store.focusSprintRemainingSeconds) / Double(total))
     }
 
-    var body: some View {
+    public var body: some View {
         ScrollView(.vertical, showsIndicators: false) {
             VStack(alignment: .leading, spacing: LiquidTokens.Layout.sectionSpacing) {
                 HStack(alignment: .top) {
@@ -1267,10 +1114,14 @@ private struct ExecutionDeckMasterCard: View {
 
 // MARK: - Card 4: Autour (Interactive OLED Marais Map + Filters + Place Preview + Transit + Rentrer chez moi)
 
-private struct SpatialRadarMasterCard: View {
+public struct SpatialRadarMasterCard: View {
     @Bindable var store: LiquidCoreStore
     @State private var selectedCategory: String = "Tout"
     @State private var previewedPin: SpatialServicePin? = nil
+
+    public init(store: LiquidCoreStore) {
+        self.store = store
+    }
 
     private let categories = ["Tout", "Manger", "Transports", "Boutiques"]
 
@@ -1279,7 +1130,7 @@ private struct SpatialRadarMasterCard: View {
         return store.spatialPins.filter { $0.category == selectedCategory }
     }
 
-    var body: some View {
+    public var body: some View {
         ScrollView(.vertical, showsIndicators: false) {
             VStack(alignment: .leading, spacing: LiquidTokens.Layout.sectionSpacing) {
                 HStack(alignment: .top) {

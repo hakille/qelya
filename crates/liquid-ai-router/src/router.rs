@@ -52,6 +52,14 @@ pub enum RoutingTier {
     Tier3ExternalLlm,
 }
 
+/// Canonical surface directive values returned in [`RouterResult::surface_directive`]
+/// for Qelya v0.6.0 Pure Intent-First Zero-Chrome surface routing.
+pub const SURFACE_BANK: &str = "bank";
+pub const SURFACE_TIMELINE: &str = "timeline";
+pub const SURFACE_PROJECTS: &str = "projects";
+pub const SURFACE_NEARBY: &str = "nearby";
+pub const SURFACE_CLEAR: &str = "clear";
+
 /// Complete output of a routed user intent, including validated [`CardSchema`] and real LCBP wire frames.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RouterResult {
@@ -63,6 +71,8 @@ pub struct RouterResult {
     pub latency_us: u64,
     pub matched_service_id: Option<String>,
     pub summary: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub surface_directive: Option<String>,
 }
 
 /// Orchestrator implementing the 3-Tier Hybrid AI Pipeline + MCP Hub + Proactive Sentinel for Liquid Cards OS.
@@ -246,7 +256,13 @@ impl AiRouter {
             );
         }
 
-        // Step 0.5: Weather MCP Intent (`météo`, `temps à tokyo`, `pluie ce soir`, `météo new york`, `météo dakar`)
+        // Step 0.25: Pure Intent-First Surface Clear (`efface`, `ferme`, `vide l'écran`, `retour au calme`, `accueil`)
+        let surface_directive = detect_surface_directive(trimmed);
+        if surface_directive == Some(SURFACE_CLEAR) {
+            return self.handle_surface_clear(card_id, started);
+        }
+
+        // Step 0.5: Weather MCP Intent (`météo`, `c'est quoi la météo`, `temps à tokyo`, `pluie ce soir`, `météo new york`, `météo dakar`)
         if is_weather_query(&tokens, &norm) {
             let city = extract_weather_city(trimmed, &norm);
             return self.execute_mcp_tool_as_card(
@@ -256,6 +272,25 @@ impl AiRouter {
                 card_id,
                 started,
             );
+        }
+
+        // Step 0.6: Pure Intent-First Core Surface Directives (`bank`, `timeline`, `projects`, `nearby`)
+        if let Some(directive) = surface_directive {
+            match directive {
+                SURFACE_BANK => {
+                    return self.handle_surface_bank(user_id, prefs, card_id, started);
+                }
+                SURFACE_TIMELINE => {
+                    return self.handle_surface_timeline(timeline, card_id, started);
+                }
+                SURFACE_PROJECTS => {
+                    return self.handle_surface_projects(execution_deck, card_id, started);
+                }
+                SURFACE_NEARBY => {
+                    return self.handle_surface_nearby(prefs, card_id, started);
+                }
+                _ => {}
+            }
         }
 
         // Online enrichment check: if user asks specifically for live transit (`ticket metro`, `navigo`, `gare ...`, `rentrer chez moi`),
@@ -292,6 +327,7 @@ impl AiRouter {
                         "Tier 0 FX calculator ({}, live={})",
                         matched_rule, fx.live
                     ),
+                    surface_directive: None,
                 });
             }
         }
@@ -331,6 +367,7 @@ impl AiRouter {
                     latency_us: started.elapsed().as_micros() as u64,
                     matched_service_id: None,
                     summary: format!("Tier 0 reflex matched {}", reflex.matched_rule),
+                    surface_directive: None,
                 });
             }
         }
@@ -453,6 +490,7 @@ impl AiRouter {
                                 "Tier 3 synthesized via {}/{}",
                                 resp.provider_name, resp.model_name
                             ),
+                            surface_directive: None,
                         });
                     }
                 }
@@ -738,6 +776,7 @@ impl AiRouter {
             latency_us: started.elapsed().as_micros() as u64,
             matched_service_id: None,
             summary: format!("Tier 1 P2P transfer TX_CHALLENGE to {recipient_name} ({amount_fmt})"),
+            surface_directive: None,
         })
     }
 
@@ -991,6 +1030,7 @@ impl AiRouter {
             summary: format!(
                 "Tier 1 Wasmtime {SERVICE_BISTRO_PARIS} + TX_CHALLENGE for {merchant_name}"
             ),
+            surface_directive: None,
         })
     }
 
@@ -1217,6 +1257,7 @@ impl AiRouter {
             latency_us: started.elapsed().as_micros() as u64,
             matched_service_id: Some(SERVICE_TRANSIT_PARIS.to_string()),
             summary: format!("Tier 1 Wasmtime {SERVICE_TRANSIT_PARIS} live transit + ticket"),
+            surface_directive: None,
         })
     }
 
@@ -1386,6 +1427,7 @@ impl AiRouter {
             latency_us: started.elapsed().as_micros() as u64,
             matched_service_id: Some(SERVICE_RETAIL_ORACLE.to_string()),
             summary: format!("Tier 1 Wasmtime {SERVICE_RETAIL_ORACLE} comparison + TX_CHALLENGE"),
+            surface_directive: None,
         })
     }
 
@@ -1513,6 +1555,7 @@ impl AiRouter {
             latency_us: started.elapsed().as_micros() as u64,
             matched_service_id: None,
             summary: format!("Tier 1 direct payment TX_CHALLENGE for {merchant_name} ({amount_fmt})"),
+            surface_directive: None,
         })
     }
 
@@ -1602,6 +1645,7 @@ impl AiRouter {
             latency_us: started.elapsed().as_micros() as u64,
             matched_service_id: None,
             summary: "Tier 1 deterministic telegraphic fallback card".to_string(),
+            surface_directive: None,
         })
     }
 
@@ -1636,6 +1680,7 @@ impl AiRouter {
             latency_us: started.elapsed().as_micros() as u64,
             matched_service_id: Some(server_id.to_string()),
             summary: format!("MCP {server_id}::{tool_name} compiled to native card"),
+            surface_directive: None,
         })
     }
 
@@ -1683,6 +1728,7 @@ impl AiRouter {
             latency_us: started.elapsed().as_micros() as u64,
             matched_service_id: Some(SERVER_KNOWLEDGE_WIKI.to_string()),
             summary: format!("Knowledge synthesis compiled for '{query}'"),
+            surface_directive: None,
         })
     }
 
@@ -1739,11 +1785,680 @@ impl AiRouter {
                     latency_us: started.elapsed().as_micros() as u64,
                     matched_service_id: Some(SERVER_MEDIA_SPOTIFY.to_string()),
                     summary: "Spotify disconnected prompt card".to_string(),
+                    surface_directive: None,
                 })
             }
             Err(other) => Err(other),
         }
     }
+
+    fn handle_surface_clear(
+        &self,
+        card_id: u64,
+        started: Instant,
+    ) -> Result<RouterResult, RouterError> {
+        let card = CardSchema {
+            card_id,
+            title: "Espace libéré".to_string(),
+            subtitle: Some("Retour au calme · Parlez ou écrivez pour afficher votre espace".to_string()),
+            layer: CardLayer::EphemeralStack,
+            master_kind: None,
+            tone: SemanticTone::Neutral,
+            ttl_seconds: Some(60),
+            revision: 1,
+            nodes: vec![PrimitiveNode::HeaderStat(HeaderStat {
+                title: "Qelya".to_string(),
+                value: "Prêt".to_string(),
+                unit: None,
+                delta_badge: Some("Écran libéré".to_string()),
+                tone: SemanticTone::Neutral,
+            })],
+        };
+        CardValidator::validate(&card)?;
+        let encoded = self.encode_card_frame(&card, "Tier0(Surface:clear)")?;
+        Ok(RouterResult {
+            tier: RoutingTier::Tier0Reflex,
+            card,
+            lcbp_frames: vec![encoded],
+            issued_challenge: None,
+            wasm_executions: Vec::new(),
+            latency_us: started.elapsed().as_micros() as u64,
+            matched_service_id: None,
+            summary: "Pure intent surface directive: clear".to_string(),
+            surface_directive: Some(SURFACE_CLEAR.to_string()),
+        })
+    }
+
+    fn handle_surface_bank(
+        &self,
+        user_id: &str,
+        prefs: &UserPreferences,
+        card_id: u64,
+        started: Instant,
+    ) -> Result<RouterResult, RouterError> {
+        let currency = if prefs.currency.len() == 3 {
+            prefs.currency.clone()
+        } else {
+            "EUR".to_string()
+        };
+        let (checking_minor, reserved_minor, remaining_minor) = self
+            .ledger
+            .get_balance_snapshot(user_id, &currency)
+            .map(|b| {
+                (
+                    b.total_checking_minor,
+                    b.vault_reserved_minor,
+                    b.remaining_to_live_minor,
+                )
+            })
+            .unwrap_or((184_250, 55_810, 128_440));
+        let sub_count = self
+            .ledger
+            .list_subscriptions(user_id)
+            .map(|s| s.len())
+            .unwrap_or(5);
+
+        let remaining_fmt = format_minor_currency(remaining_minor, &currency);
+        let checking_fmt = format_minor_currency(checking_minor, &currency);
+        let reserved_fmt = format_minor_currency(reserved_minor, &currency);
+
+        let card = CardSchema {
+            card_id,
+            title: "Banque & Carte Titane".to_string(),
+            subtitle: Some(format!(
+                "Solde {checking_fmt} · {reserved_fmt} mis de côté · {sub_count} abonnements protégés"
+            )),
+            layer: CardLayer::EphemeralStack,
+            master_kind: None,
+            tone: SemanticTone::Finance,
+            ttl_seconds: Some(300),
+            revision: 1,
+            nodes: vec![
+                PrimitiveNode::HeaderStat(HeaderStat {
+                    title: "Reste à vivre disponible".to_string(),
+                    value: remaining_fmt,
+                    unit: Some("net immédiat".to_string()),
+                    delta_badge: Some(format!("Compte courant {checking_fmt}")),
+                    tone: SemanticTone::Finance,
+                }),
+                PrimitiveNode::AlertBanner(AlertBanner {
+                    tone: SemanticTone::Finance,
+                    title: "Carte Titane & abonnements protégés".to_string(),
+                    message: format!(
+                        "{reserved_fmt} réservés pour vos {sub_count} abonnements sur cartes virtuelles dédiées."
+                    ),
+                    action_label: Some("Envoyer 25 €".to_string()),
+                    action_intent: Some("envoyer 25 camille".to_string()),
+                }),
+                PrimitiveNode::ActionChipRow(ActionChipRow {
+                    chips: vec![
+                        ActionChip {
+                            id: "chip_bank_send".to_string(),
+                            label: "Envoyer de l'argent".to_string(),
+                            intent_command: "envoyer 25 camille".to_string(),
+                            tone: SemanticTone::Finance,
+                        },
+                        ActionChip {
+                            id: "chip_bank_split".to_string(),
+                            label: "Partager une note".to_string(),
+                            intent_command: "split 48 3".to_string(),
+                            tone: SemanticTone::Action,
+                        },
+                    ],
+                }),
+            ],
+        };
+        CardValidator::validate(&card)?;
+        let encoded = self.encode_card_frame(&card, "Tier0(Surface:bank)")?;
+        Ok(RouterResult {
+            tier: RoutingTier::Tier0Reflex,
+            card,
+            lcbp_frames: vec![encoded],
+            issued_challenge: None,
+            wasm_executions: Vec::new(),
+            latency_us: started.elapsed().as_micros() as u64,
+            matched_service_id: None,
+            summary: "Pure intent surface directive: bank".to_string(),
+            surface_directive: Some(SURFACE_BANK.to_string()),
+        })
+    }
+
+    fn handle_surface_timeline(
+        &self,
+        timeline: Option<&LivingTimelineState>,
+        card_id: u64,
+        started: Instant,
+    ) -> Result<RouterResult, RouterError> {
+        let tl = timeline
+            .cloned()
+            .unwrap_or_else(LivingTimelineState::demo_default);
+        let event_count = tl.events.len();
+        let next_hint = tl.events.first().map_or_else(
+            || "Journée dégagée".to_string(),
+            |ev| format!("{} · {}", ev.time_label, ev.title),
+        );
+
+        let card = CardSchema {
+            card_id,
+            title: "Agenda & Temps".to_string(),
+            subtitle: Some(format!("{event_count} rendez-vous · {next_hint}")),
+            layer: CardLayer::EphemeralStack,
+            master_kind: None,
+            tone: SemanticTone::Action,
+            ttl_seconds: Some(600),
+            revision: 1,
+            nodes: vec![
+                PrimitiveNode::HeaderStat(HeaderStat {
+                    title: "Votre journée".to_string(),
+                    value: format!("{event_count} RDV"),
+                    unit: Some(tl.current_time_label.clone()),
+                    delta_badge: Some(next_hint),
+                    tone: SemanticTone::Action,
+                }),
+                PrimitiveNode::TimelineStream(TimelineStream {
+                    current_time_label: tl.current_time_label,
+                    delay_alert: tl.delay_alert,
+                    events: tl.events,
+                }),
+                PrimitiveNode::ActionChipRow(ActionChipRow {
+                    chips: vec![
+                        ActionChip {
+                            id: "chip_tl_add".to_string(),
+                            label: "Ajouter un RDV".to_string(),
+                            intent_command: "dentiste 16h30".to_string(),
+                            tone: SemanticTone::Action,
+                        },
+                        ActionChip {
+                            id: "chip_tl_clear".to_string(),
+                            label: "Fermer".to_string(),
+                            intent_command: "efface".to_string(),
+                            tone: SemanticTone::Neutral,
+                        },
+                    ],
+                }),
+            ],
+        };
+        CardValidator::validate(&card)?;
+        let encoded = self.encode_card_frame(&card, "Tier0(Surface:timeline)")?;
+        Ok(RouterResult {
+            tier: RoutingTier::Tier0Reflex,
+            card,
+            lcbp_frames: vec![encoded],
+            issued_challenge: None,
+            wasm_executions: Vec::new(),
+            latency_us: started.elapsed().as_micros() as u64,
+            matched_service_id: None,
+            summary: "Pure intent surface directive: timeline".to_string(),
+            surface_directive: Some(SURFACE_TIMELINE.to_string()),
+        })
+    }
+
+    fn handle_surface_projects(
+        &self,
+        execution_deck: Option<&ExecutionDeckState>,
+        card_id: u64,
+        started: Instant,
+    ) -> Result<RouterResult, RouterError> {
+        let deck = execution_deck
+            .cloned()
+            .unwrap_or_else(ExecutionDeckState::demo_default);
+        let active_count = deck.projects.iter().filter(|p| !p.completed).count();
+        let total_count = deck.projects.len();
+
+        let mut nodes = vec![PrimitiveNode::HeaderStat(HeaderStat {
+            title: "Projets en cours".to_string(),
+            value: format!("{active_count}/{total_count}"),
+            unit: Some("objectifs actifs".to_string()),
+            delta_badge: Some("Prochaine micro-action prête".to_string()),
+            tone: SemanticTone::Action,
+        })];
+        for proj in deck.projects.into_iter().take(3) {
+            nodes.push(PrimitiveNode::ProjectMicroAction(proj));
+        }
+        nodes.push(PrimitiveNode::ActionChipRow(ActionChipRow {
+            chips: vec![
+                ActionChip {
+                    id: "chip_proj_agenda".to_string(),
+                    label: "Voir mon agenda".to_string(),
+                    intent_command: "mon agenda".to_string(),
+                    tone: SemanticTone::Action,
+                },
+                ActionChip {
+                    id: "chip_proj_clear".to_string(),
+                    label: "Fermer".to_string(),
+                    intent_command: "efface".to_string(),
+                    tone: SemanticTone::Neutral,
+                },
+            ],
+        }));
+
+        let card = CardSchema {
+            card_id,
+            title: "Projets & Objectifs".to_string(),
+            subtitle: Some(format!("{active_count} projets actifs · Prochaines actions")),
+            layer: CardLayer::EphemeralStack,
+            master_kind: None,
+            tone: SemanticTone::Action,
+            ttl_seconds: Some(600),
+            revision: 1,
+            nodes,
+        };
+        CardValidator::validate(&card)?;
+        let encoded = self.encode_card_frame(&card, "Tier0(Surface:projects)")?;
+        Ok(RouterResult {
+            tier: RoutingTier::Tier0Reflex,
+            card,
+            lcbp_frames: vec![encoded],
+            issued_challenge: None,
+            wasm_executions: Vec::new(),
+            latency_us: started.elapsed().as_micros() as u64,
+            matched_service_id: None,
+            summary: "Pure intent surface directive: projects".to_string(),
+            surface_directive: Some(SURFACE_PROJECTS.to_string()),
+        })
+    }
+
+    fn handle_surface_nearby(
+        &self,
+        prefs: &UserPreferences,
+        card_id: u64,
+        started: Instant,
+    ) -> Result<RouterResult, RouterError> {
+        let card = CardSchema {
+            card_id,
+            title: "Autour de moi".to_string(),
+            subtitle: Some(format!("À proximité de {} · Lieux & transports", prefs.home_address)),
+            layer: CardLayer::EphemeralStack,
+            master_kind: None,
+            tone: SemanticTone::Action,
+            ttl_seconds: Some(600),
+            revision: 1,
+            nodes: vec![
+                PrimitiveNode::HeaderStat(HeaderStat {
+                    title: "Quartier en direct".to_string(),
+                    value: "3 lieux".to_string(),
+                    unit: Some("≤ 5 min à pied".to_string()),
+                    delta_badge: Some("Métro Ligne 1 · 2 min".to_string()),
+                    tone: SemanticTone::Action,
+                }),
+                PrimitiveNode::SpatialMiniMap(SpatialMiniMap {
+                    center_lat: 48.8575,
+                    center_lng: 2.3584,
+                    zoom: 15.2,
+                    route_polyline: vec![
+                        GeoPoint {
+                            lat: 48.8566,
+                            lng: 2.3522,
+                        },
+                        GeoPoint {
+                            lat: 48.8575,
+                            lng: 2.3584,
+                        },
+                    ],
+                    markers: vec![
+                        MapMarker {
+                            id: "mk_nearby_cafe".to_string(),
+                            label: "Café Oberkampf".to_string(),
+                            lat: 48.8581,
+                            lng: 2.3592,
+                            eta_min: Some(3),
+                            price_label: Some("4,50 €".to_string()),
+                            highlight: true,
+                        },
+                        MapMarker {
+                            id: "mk_nearby_miznon".to_string(),
+                            label: "Miznon Marais".to_string(),
+                            lat: 48.8572,
+                            lng: 2.3599,
+                            eta_min: Some(4),
+                            price_label: Some("14,00 €".to_string()),
+                            highlight: false,
+                        },
+                        MapMarker {
+                            id: "mk_nearby_metro".to_string(),
+                            label: "Métro Saint-Paul (L1)".to_string(),
+                            lat: 48.8552,
+                            lng: 2.3608,
+                            eta_min: Some(2),
+                            price_label: None,
+                            highlight: false,
+                        },
+                    ],
+                }),
+                PrimitiveNode::ActionChipRow(ActionChipRow {
+                    chips: vec![
+                        ActionChip {
+                            id: "chip_nearby_lunch".to_string(),
+                            label: "Déjeuner ≤ 15 €".to_string(),
+                            intent_command: "resto 15e 5min".to_string(),
+                            tone: SemanticTone::Finance,
+                        },
+                        ActionChip {
+                            id: "chip_nearby_metro".to_string(),
+                            label: "Ticket Métro".to_string(),
+                            intent_command: "ticket metro".to_string(),
+                            tone: SemanticTone::Action,
+                        },
+                    ],
+                }),
+            ],
+        };
+        CardValidator::validate(&card)?;
+        let encoded = self.encode_card_frame(&card, "Tier0(Surface:nearby)")?;
+        Ok(RouterResult {
+            tier: RoutingTier::Tier0Reflex,
+            card,
+            lcbp_frames: vec![encoded],
+            issued_challenge: None,
+            wasm_executions: Vec::new(),
+            latency_us: started.elapsed().as_micros() as u64,
+            matched_service_id: None,
+            summary: "Pure intent surface directive: nearby".to_string(),
+            surface_directive: Some(SURFACE_NEARBY.to_string()),
+        })
+    }
+}
+
+/// Deterministically classifies whether a natural-language user intent requests displaying a
+/// core OS surface (`"bank"`, `"timeline"`, `"projects"`, `"nearby"`) or clearing the canvas
+/// (`"clear"`). Returns `None` for generative cards (Weather, Calculator/FX, Knowledge, Quiz,
+/// Payments, Dining search, Transit tickets, MCP apps, etc.).
+#[must_use]
+pub fn detect_surface_directive(input: &str) -> Option<&'static str> {
+    let trimmed = input.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    // Direct structured chip commands never emit a surface directive.
+    if trimmed.starts_with("mcp:")
+        || trimmed.starts_with("timeline:")
+        || trimmed.starts_with("sub:")
+        || trimmed.starts_with("share:")
+        || trimmed.starts_with("dismiss:")
+        || trimmed.starts_with("open:")
+        || trimmed.starts_with("virtual_card:")
+        || trimmed.starts_with("price_alert:")
+        || trimmed == "proactive.route.sheltered"
+    {
+        return None;
+    }
+
+    let norm = normalize_telegraphic(trimmed);
+    let tokens: Vec<&str> = norm
+        .split_whitespace()
+        .map(|t| t.trim_matches(|c: char| matches!(c, '?' | '!' | '.' | ',' | ';' | ':')))
+        .filter(|t| !t.is_empty())
+        .collect();
+    if tokens.is_empty() {
+        return None;
+    }
+    let norm_clean = tokens.join(" ");
+
+    // Explicit knowledge prefixes & weather queries always route to generative cards.
+    if is_explicit_knowledge_prefix(&norm) || is_weather_query(&tokens, &norm) {
+        return None;
+    }
+
+    // 1. Canvas Clear (`efface`, `ferme`, `vide l'écran`, `retour au calme`, `accueil`)
+    if is_clear_surface_query(&tokens, &norm, &norm_clean) {
+        return Some(SURFACE_CLEAR);
+    }
+
+    // Guard generative transactional, computational, media, and specific app intents.
+    if is_p2p_transfer_query(&tokens)
+        || is_direct_pay_query(&tokens)
+        || is_bill_split_query(&tokens)
+        || is_specific_subscription_action(&tokens, &norm)
+        || is_calculator_or_fx_query(&tokens, &norm)
+        || is_quiz_query(&tokens, &norm)
+        || is_knowledge_query(trimmed, &tokens, &norm)
+        || is_email_query(&tokens, &norm)
+        || is_calendar_slots_query(&norm)
+        || is_flight_query(&tokens, &norm)
+        || is_github_query(&tokens, &norm)
+        || is_spotify_query(&tokens, &norm)
+        || is_dining_query(&tokens, &norm)
+        || is_tier1_transit_query(&tokens, &norm)
+        || is_price_comparison_query(&tokens, &norm)
+        || extract_time_hhmm(&norm).is_some()
+    {
+        return None;
+    }
+
+    // 2. Nearby Spatial Surface (`autour de moi`, `lieux à proximité`, `café autour`, `carte du quartier`)
+    // Checked before `bank` so `"carte du quartier"` / `"carte locale"` maps to `"nearby"`, not `"bank"`.
+    if norm.contains("autour de moi")
+        || norm.contains("a proximite")
+        || norm.contains("carte du quartier")
+        || norm.contains("carte locale")
+        || norm.contains("carte autour")
+        || norm.contains("lieux autour")
+        || norm.contains("cafe autour")
+        || norm.contains("cafes autour")
+        || norm.contains("around me")
+        || tokens
+            .iter()
+            .any(|&t| matches!(t, "proximite" | "nearby" | "quartier" | "autour"))
+        || matches!(
+            norm_clean.as_str(),
+            "lieux" | "mes lieux" | "radar" | "radar local"
+        )
+    {
+        return Some(SURFACE_NEARBY);
+    }
+
+    // 3. Bank Surface (`voir mon compte en banque`, `mon compte`, `ma banque`, `mon solde`, `ma carte`, `mes abonnements`, `budget`, `dépenses`)
+    if norm.contains("compte en banque")
+        || norm.contains("mon compte")
+        || norm.contains("mes comptes")
+        || norm.contains("ma banque")
+        || norm.contains("reste a vivre")
+        || norm.contains("ma carte")
+        || norm.contains("mes cartes")
+        || norm.contains("carte bancaire")
+        || norm.contains("carte virtuelle")
+        || norm.contains("carte titane")
+        || norm.contains("mes abonnements")
+        || norm.contains("mes abos")
+        || norm.contains("my account")
+        || norm.contains("my balance")
+        || norm.contains("my card")
+        || norm.contains("my bank")
+        || tokens.iter().any(|&t| {
+            matches!(
+                t,
+                "banque"
+                    | "bank"
+                    | "bancaire"
+                    | "solde"
+                    | "balance"
+                    | "titane"
+                    | "cb"
+                    | "abonnements"
+                    | "abos"
+                    | "budget"
+                    | "depenses"
+                    | "depense"
+                    | "finances"
+                    | "portefeuille"
+                    | "wallet"
+                    | "argent"
+                    | "vault"
+                    | "coffre"
+                    | "spending"
+            )
+        })
+    {
+        return Some(SURFACE_BANK);
+    }
+
+    // 4. Timeline / Agenda Surface (`mon agenda`, `mon planning`, `mes rendez-vous`, `emploi du temps`, `focus`)
+    if norm.contains("emploi du temps")
+        || norm.contains("mon temps")
+        || norm.contains("mes rendez-vous")
+        || norm.contains("mes rendezvous")
+        || norm.contains("mes rdv")
+        || norm.contains("prochains rendez-vous")
+        || norm.contains("voir rendez-vous")
+        || norm.contains("voir mes rendez-vous")
+        || norm.contains("mode focus")
+        || norm.contains("programme du jour")
+        || matches!(norm_clean.as_str(), "rendez-vous" | "rendezvous" | "rdv")
+        || tokens.iter().any(|&t| {
+            matches!(
+                t,
+                "agenda"
+                    | "planning"
+                    | "calendrier"
+                    | "calendar"
+                    | "timeline"
+                    | "schedule"
+                    | "focus"
+            )
+        })
+    {
+        return Some(SURFACE_TIMELINE);
+    }
+
+    // 5. Projects Surface (`mes projets`, `mes tâches`, `objectifs`, `todo`)
+    if tokens.iter().any(|&t| {
+        matches!(
+            t,
+            "projets"
+                | "projet"
+                | "projects"
+                | "project"
+                | "taches"
+                | "tache"
+                | "tasks"
+                | "task"
+                | "objectifs"
+                | "objectif"
+                | "todo"
+                | "to-do"
+                | "roadmap"
+        )
+    }) {
+        return Some(SURFACE_PROJECTS);
+    }
+
+    None
+}
+
+fn is_clear_surface_query(tokens: &[&str], norm: &str, norm_clean: &str) -> bool {
+    if matches!(
+        norm_clean,
+        "efface"
+            | "effacer"
+            | "ferme"
+            | "fermer"
+            | "vide"
+            | "vider"
+            | "accueil"
+            | "home"
+            | "rien"
+            | "calme"
+            | "clear"
+            | "close"
+            | "reset"
+            | "dismiss"
+    ) {
+        return true;
+    }
+
+    if norm.contains("efface l'ecran")
+        || norm.contains("effacer l'ecran")
+        || norm.contains("efface tout")
+        || norm.contains("tout effacer")
+        || norm.contains("vide l'ecran")
+        || norm.contains("vider l'ecran")
+        || norm.contains("ecran vide")
+        || norm.contains("nettoie l'ecran")
+        || norm.contains("nettoyer l'ecran")
+        || norm.contains("ferme l'ecran")
+        || norm.contains("fermer l'ecran")
+        || norm.contains("ferme tout")
+        || norm.contains("tout fermer")
+        || norm.contains("ferme la carte")
+        || norm.contains("fermer la carte")
+        || norm.contains("retour au calme")
+        || norm.contains("au calme")
+        || norm.contains("retour accueil")
+        || norm.contains("retour a l'accueil")
+        || norm.contains("clear screen")
+        || norm.contains("ne rien afficher")
+    {
+        return true;
+    }
+
+    tokens.len() <= 3
+        && tokens
+            .iter()
+            .any(|&t| matches!(t, "efface" | "effacer" | "clear" | "reset"))
+}
+
+fn is_bill_split_query(tokens: &[&str]) -> bool {
+    tokens.iter().any(|&t| {
+        matches!(
+            t,
+            "split" | "partage" | "partager" | "divise" | "diviser" | "addition"
+        )
+    })
+}
+
+fn is_specific_subscription_action(tokens: &[&str], norm: &str) -> bool {
+    let has_action_verb = tokens.iter().any(|&t| {
+        matches!(
+            t,
+            "stop" | "gel" | "geler" | "freeze" | "plafonne" | "plafonner" | "bloquer" | "bloque" | "cap"
+        )
+    });
+    let has_named_sub = ["netflix", "spotify", "adobe", "basicfit", "icloud"]
+        .iter()
+        .any(|m| norm.contains(m));
+    let has_sub_word = tokens
+        .iter()
+        .any(|&t| matches!(t, "abo" | "abonnement" | "abonnements" | "sub" | "subscription"));
+    (has_action_verb && (has_named_sub || has_sub_word)) || (has_named_sub && has_sub_word)
+}
+
+fn is_calculator_or_fx_query(tokens: &[&str], norm: &str) -> bool {
+    if is_currency_conversion_hint(tokens) {
+        return true;
+    }
+    if norm.contains("credit ")
+        || norm.contains("pret ")
+        || norm.contains("emprunt")
+        || norm.contains("tva ")
+        || norm.contains("pourboire")
+        || norm.contains("tip ")
+        || norm.contains(" en miles")
+        || norm.contains(" en km")
+        || norm.contains(" en kg")
+        || norm.contains(" en celsius")
+        || norm.contains(" en fahrenheit")
+    {
+        return true;
+    }
+    let has_digit = norm.bytes().any(|b| b.is_ascii_digit());
+    let has_math_op = norm.contains('+')
+        || norm.contains('*')
+        || norm.contains('/')
+        || norm.contains('%')
+        || norm.contains('=');
+    has_digit && has_math_op
+}
+
+fn is_quiz_query(tokens: &[&str], norm: &str) -> bool {
+    tokens
+        .iter()
+        .any(|&t| matches!(t, "quiz" | "quizz" | "qcm"))
+        || norm.contains("teste-moi")
+        || norm.contains("teste moi")
+        || norm.contains("choisir un ")
+        || norm.contains("aide-moi a choisir")
+        || norm.contains("aide moi a choisir")
 }
 
 fn sanitize_consumer_card_header(card: &mut CardSchema) {
@@ -1777,8 +2492,9 @@ fn parse_direct_mcp_chip_command(input: &str) -> Option<(String, String, Value)>
 
 fn is_weather_query(tokens: &[&str], norm: &str) -> bool {
     tokens.iter().any(|&t| {
+        let clean = t.trim_matches(|c: char| matches!(c, '?' | '!' | '.' | ',' | ';' | ':'));
         matches!(
-            t,
+            clean,
             "meteo"
                 | "weather"
                 | "pluie"
@@ -1827,6 +2543,7 @@ fn extract_weather_city(raw: &str, norm: &str) -> String {
         "meteo",
         "weather",
         "quel",
+        "quelle",
         "temps",
         "fait",
         "il",
@@ -1838,13 +2555,32 @@ fn extract_weather_city(raw: &str, norm: &str) -> String {
         "de",
         "la",
         "le",
+        "les",
         "ce",
         "soir",
         "demain",
         "aujourdhui",
+        "aujourd'hui",
         "pluie",
         "semaine",
         "previsions",
+        "c'est",
+        "c",
+        "est",
+        "quoi",
+        "dis",
+        "moi",
+        "donne",
+        "affiche",
+        "voir",
+        "montre",
+        "ici",
+        "maintenant",
+        "actuelle",
+        "actuel",
+        "what",
+        "is",
+        "the",
     ];
     let candidate: Vec<&str> = raw
         .split_whitespace()

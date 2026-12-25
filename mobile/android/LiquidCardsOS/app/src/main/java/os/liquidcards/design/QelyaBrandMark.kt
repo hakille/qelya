@@ -204,54 +204,112 @@ fun QelyaBrandMark(
 }
 
 /**
- * Dynamic Ambient OLED Aurora Glow positioned behind the top of the shell.
- * Smoothly cross-fades to the active pillar's signature accent color without
- * breaking strict OLED minimalism.
+ * Dynamic Ambient OLED Aurora Glow positioned behind the Zero-Chrome Canvas.
+ * Smoothly transitions between the calm deep obsidian sapphire/emerald breath
+ * in the Living Void (`isCalmVoid = true`) and the active materialized surface's
+ * signature accent color (Emerald for Bank, Cyan for Timeline/Weather, Violet
+ * for Projects/Quiz, Amber for Nearby).
  */
 @Composable
 fun AmbientAuroraBackdrop(
     accentColor: Color,
+    isCalmVoid: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val animatedAccent by animateColorAsState(
         targetValue = accentColor,
-        animationSpec = tween(durationMillis = 520, easing = FastOutSlowInEasing),
+        animationSpec = tween(durationMillis = 620, easing = FastOutSlowInEasing),
         label = "ambientAuroraColor"
+    )
+    val breathTransition = rememberInfiniteTransition(label = "ambientAuroraBreath")
+    val calmBreath by breathTransition.animateFloat(
+        initialValue = 0.85f,
+        targetValue = 1.15f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 5600, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "calmBreath"
     )
 
     Box(modifier = modifier.fillMaxSize()) {
         Canvas(modifier = Modifier.fillMaxSize()) {
-            val primaryCenter = Offset(size.width * 0.50f, -size.height * 0.04f)
-            val primaryRadius = size.width * 0.92f
-            drawCircle(
-                brush = Brush.radialGradient(
+            // Pure deep OLED obsidian gradient (#060913 -> #0A0F1D)
+            drawRect(
+                brush = Brush.verticalGradient(
                     colors = listOf(
-                        animatedAccent.copy(alpha = 0.22f),
-                        animatedAccent.copy(alpha = 0.08f),
-                        Color.Transparent
-                    ),
-                    center = primaryCenter,
-                    radius = primaryRadius
-                ),
-                radius = primaryRadius,
-                center = primaryCenter
+                        LiquidTokens.Colors.CanvasBackgroundDeep,
+                        Color(0xFF070B16),
+                        LiquidTokens.Colors.CanvasBackground
+                    )
+                )
             )
 
-            // Secondary subtle side sheen for depth
-            val sideCenter = Offset(size.width * 0.88f, size.height * 0.14f)
-            val sideRadius = size.width * 0.52f
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(
-                        LiquidTokens.Colors.AccentAction.copy(alpha = 0.09f),
-                        Color.Transparent
+            if (isCalmVoid) {
+                // Ultra-subtle deep sapphire & emerald atmospheric breath in the resting void
+                val voidSapphireCenter = Offset(size.width * 0.50f, size.height * 0.44f)
+                val voidSapphireRadius = size.width * 0.86f * calmBreath
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            LiquidTokens.Colors.OrbSapphire.copy(alpha = 0.11f),
+                            LiquidTokens.Colors.OrbCyan.copy(alpha = 0.04f),
+                            Color.Transparent
+                        ),
+                        center = voidSapphireCenter,
+                        radius = voidSapphireRadius
                     ),
-                    center = sideCenter,
-                    radius = sideRadius
-                ),
-                radius = sideRadius,
-                center = sideCenter
-            )
+                    radius = voidSapphireRadius,
+                    center = voidSapphireCenter
+                )
+
+                val voidEmeraldCenter = Offset(size.width * 0.58f, size.height * 0.54f)
+                val voidEmeraldRadius = size.width * 0.62f * (2f - calmBreath)
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            LiquidTokens.Colors.OrbEmerald.copy(alpha = 0.06f),
+                            Color.Transparent
+                        ),
+                        center = voidEmeraldCenter,
+                        radius = voidEmeraldRadius
+                    ),
+                    radius = voidEmeraldRadius,
+                    center = voidEmeraldCenter
+                )
+            } else {
+                val primaryCenter = Offset(size.width * 0.50f, -size.height * 0.04f)
+                val primaryRadius = size.width * 0.94f
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            animatedAccent.copy(alpha = 0.21f),
+                            animatedAccent.copy(alpha = 0.07f),
+                            Color.Transparent
+                        ),
+                        center = primaryCenter,
+                        radius = primaryRadius
+                    ),
+                    radius = primaryRadius,
+                    center = primaryCenter
+                )
+
+                // Secondary subtle side sheen for spatial depth
+                val sideCenter = Offset(size.width * 0.86f, size.height * 0.16f)
+                val sideRadius = size.width * 0.50f
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            LiquidTokens.Colors.OrbSapphire.copy(alpha = 0.08f),
+                            Color.Transparent
+                        ),
+                        center = sideCenter,
+                        radius = sideRadius
+                    ),
+                    radius = sideRadius,
+                    center = sideCenter
+                )
+            }
         }
     }
 }

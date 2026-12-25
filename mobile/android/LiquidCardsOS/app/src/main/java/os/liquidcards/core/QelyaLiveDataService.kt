@@ -144,7 +144,7 @@ class QelyaLiveDataService(
     }
 
     companion object {
-        const val USER_AGENT = "QelyaAndroid/0.5.0 (https://qelya.app)"
+        const val USER_AGENT = "QelyaAndroid/0.6.0 (https://qelya.app)"
         private const val FX_CACHE_TTL_MS = 6 * 60 * 60 * 1000L // 6 hours
 
         fun defaultHttpClient(): OkHttpClient = OkHttpClient.Builder()
@@ -158,12 +158,27 @@ class QelyaLiveDataService(
         fun extractCityFromWeatherQuery(query: String): String {
             var cleaned = query.trim()
             val lower = cleaned.lowercase(Locale.FRANCE).trim(' ', '?', '!', '.')
-            if (lower in setOf("météo", "meteo", "pluie", "weather", "quel temps", "temps", "météo en direct", "meteo en direct")) {
+            if (lower in setOf(
+                    "météo", "meteo", "la météo", "la meteo", "pluie", "weather",
+                    "quel temps", "quel temps fait-il", "quel temps fait il", "temps",
+                    "météo en direct", "meteo en direct",
+                    "c'est quoi la météo", "c'est quoi la meteo",
+                    "quelle est la météo", "quelle est la meteo",
+                    "donne moi la météo", "donne-moi la météo",
+                    "dis moi la météo", "dis-moi la météo"
+                )
+            ) {
                 return "Paris"
             }
             val prefixes = listOf(
-                "quel temps fait-il à ", "quel temps fait il à ", "quel temps fait-il a ",
+                "c'est quoi la météo à ", "c'est quoi la meteo à ", "c'est quoi la météo a ", "c'est quoi la meteo a ",
+                "c'est quoi la météo de ", "c'est quoi la meteo de ", "c'est quoi la météo ", "c'est quoi la meteo ",
+                "quelle est la météo à ", "quelle est la meteo à ", "quelle est la météo a ", "quelle est la meteo a ",
+                "quelle est la météo de ", "quelle est la meteo de ", "quelle est la météo ", "quelle est la meteo ",
+                "quel temps fait-il à ", "quel temps fait il à ", "quel temps fait-il a ", "quel temps fait il a ",
                 "quel temps à ", "quel temps a ", "temps à ", "temps a ",
+                "la météo à ", "la meteo à ", "la météo a ", "la meteo a ",
+                "la météo de ", "la meteo de ", "la météo ", "la meteo ",
                 "météo à ", "meteo à ", "météo a ", "meteo a ",
                 "météo de ", "meteo de ", "météo ", "meteo ",
                 "pluie à ", "pluie a ", "pluie ", "weather in ", "weather "

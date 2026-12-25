@@ -744,12 +744,26 @@ impl AppState {
             Some(&deck_snapshot),
         )?;
 
-        // Push card onto reactive Ephemeral Stack, record in recent cards ring buffer, and cache any issued TX_CHALLENGE.
-        {
+        // Push card onto reactive Ephemeral Stack (or clear active cards on `clear` directive),
+        // record in recent cards ring buffer, and cache any issued TX_CHALLENGE.
+        if result.surface_directive.as_deref() == Some("clear") {
             let mut os = self.os_state.write();
-            let _ = os.ephemeral_stack.push_card(result.card.clone());
+            let active_ids: Vec<u64> = os
+                .ephemeral_stack
+                .active_cards()
+                .iter()
+                .map(|c| c.card_id)
+                .collect();
+            for id in active_ids {
+                let _ = os.ephemeral_stack.dismiss_card(id, "surface_clear");
+            }
+        } else {
+            {
+                let mut os = self.os_state.write();
+                let _ = os.ephemeral_stack.push_card(result.card.clone());
+            }
+            self.record_recent_card(&result.card, "intent");
         }
-        self.record_recent_card(&result.card, "intent");
         if let Some(issued) = &result.issued_challenge {
             self.pending_challenges.write().insert(
                 issued.payload.challenge_id.clone(),
@@ -787,6 +801,7 @@ impl AppState {
             lcbp_size_bytes: primary_frame.total_wire_len,
             json_size_bytes,
             wasm_telemetry,
+            surface_directive: result.surface_directive.clone(),
         };
 
         Ok((result, dto))

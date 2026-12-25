@@ -578,6 +578,8 @@ export interface BootstrapResponse {
   ai_audit_log?: AuditLogEntryDto[];
 }
 
+export type SurfaceDirective = 'bank' | 'timeline' | 'projects' | 'nearby' | 'clear';
+
 export interface IntentResponse {
   card: CardSchema;
   tier: string;
@@ -587,6 +589,7 @@ export interface IntentResponse {
   lcbp_size_bytes: number;
   json_size_bytes: number;
   wasm_telemetry?: WasmTelemetry | null;
+  surface_directive?: SurfaceDirective | null;
 }
 
 export interface MutateResponse {

@@ -15,7 +15,10 @@ pub use provider::{
     EnvLlmProviderConfig, ExternalLlmProvider, ExternalLlmRequest, ExternalLlmResponse,
     NoopExternalLlmProvider,
 };
-pub use router::{AiRouter, RouterResult, RoutingTier};
+pub use router::{
+    detect_surface_directive, AiRouter, RouterResult, RoutingTier, SURFACE_BANK, SURFACE_CLEAR,
+    SURFACE_NEARBY, SURFACE_PROJECTS, SURFACE_TIMELINE,
+};
 pub use vision::{verified_pay_from_challenge, EncodedLcbpFrame, VisionSceneKind, VisionStreamResult};
 
 #[cfg(test)]
@@ -607,5 +610,187 @@ mod tests {
         let spotify_on = router.route_intent("usr_demo", "musique", &prefs, Some(&tl)).unwrap();
         CardValidator::validate(&spotify_on.card).unwrap();
         assert!(spotify_on.card.nodes.iter().any(|n| matches!(n, PrimitiveNode::FilteredList(_))));
+    }
+
+    #[test]
+    fn v06_pure_intent_surface_directives_route_all_five_surfaces_and_preserve_generative_cards() {
+        let (router, _, prefs) = setup_router();
+        let tl = LivingTimelineState::demo_default();
+        let deck = liquid_core::ExecutionDeckState::demo_default();
+
+        // 1. Bank surface queries
+        for query in [
+            "voir mon compte en banque",
+            "mon compte",
+            "ma banque",
+            "mon solde",
+            "ma carte",
+            "mes abonnements",
+            "budget",
+            "dépenses",
+            "mes dépenses",
+            "reste à vivre",
+        ] {
+            assert_eq!(
+                detect_surface_directive(query),
+                Some(SURFACE_BANK),
+                "expected detect_surface_directive('{query}') == Some('bank')"
+            );
+            let res = router
+                .route_intent_with_deck("usr_demo", query, &prefs, Some(&tl), Some(&deck))
+                .unwrap();
+            assert_eq!(res.tier, RoutingTier::Tier0Reflex);
+            assert_eq!(res.surface_directive.as_deref(), Some(SURFACE_BANK));
+            assert_eq!(res.lcbp_frames.len(), 1);
+            CardValidator::validate(&res.card).unwrap();
+        }
+
+        // 2. Timeline surface queries
+        for query in [
+            "mon agenda",
+            "mon planning",
+            "mes rendez-vous",
+            "emploi du temps",
+            "focus",
+            "mon calendrier",
+        ] {
+            assert_eq!(
+                detect_surface_directive(query),
+                Some(SURFACE_TIMELINE),
+                "expected detect_surface_directive('{query}') == Some('timeline')"
+            );
+            let res = router
+                .route_intent_with_deck("usr_demo", query, &prefs, Some(&tl), Some(&deck))
+                .unwrap();
+            assert_eq!(res.tier, RoutingTier::Tier0Reflex);
+            assert_eq!(res.surface_directive.as_deref(), Some(SURFACE_TIMELINE));
+            assert!(res
+                .card
+                .nodes
+                .iter()
+                .any(|n| matches!(n, PrimitiveNode::TimelineStream(_))));
+            CardValidator::validate(&res.card).unwrap();
+        }
+
+        // 3. Projects surface queries
+        for query in ["mes projets", "mes tâches", "objectifs", "todo", "mes objectifs"] {
+            assert_eq!(
+                detect_surface_directive(query),
+                Some(SURFACE_PROJECTS),
+                "expected detect_surface_directive('{query}') == Some('projects')"
+            );
+            let res = router
+                .route_intent_with_deck("usr_demo", query, &prefs, Some(&tl), Some(&deck))
+                .unwrap();
+            assert_eq!(res.tier, RoutingTier::Tier0Reflex);
+            assert_eq!(res.surface_directive.as_deref(), Some(SURFACE_PROJECTS));
+            assert!(res
+                .card
+                .nodes
+                .iter()
+                .any(|n| matches!(n, PrimitiveNode::ProjectMicroAction(_))));
+            CardValidator::validate(&res.card).unwrap();
+        }
+
+        // 4. Nearby surface queries
+        for query in [
+            "autour de moi",
+            "lieux à proximité",
+            "café autour",
+            "carte du quartier",
+            "nearby",
+        ] {
+            assert_eq!(
+                detect_surface_directive(query),
+                Some(SURFACE_NEARBY),
+                "expected detect_surface_directive('{query}') == Some('nearby')"
+            );
+            let res = router
+                .route_intent_with_deck("usr_demo", query, &prefs, Some(&tl), Some(&deck))
+                .unwrap();
+            assert_eq!(res.tier, RoutingTier::Tier0Reflex);
+            assert_eq!(res.surface_directive.as_deref(), Some(SURFACE_NEARBY));
+            assert!(res
+                .card
+                .nodes
+                .iter()
+                .any(|n| matches!(n, PrimitiveNode::SpatialMiniMap(_))));
+            CardValidator::validate(&res.card).unwrap();
+        }
+
+        // 5. Clear canvas queries
+        for query in [
+            "efface",
+            "efface l'écran",
+            "ferme",
+            "vide l'écran",
+            "retour au calme",
+            "accueil",
+            "clear",
+        ] {
+            assert_eq!(
+                detect_surface_directive(query),
+                Some(SURFACE_CLEAR),
+                "expected detect_surface_directive('{query}') == Some('clear')"
+            );
+            let res = router
+                .route_intent_with_deck("usr_demo", query, &prefs, Some(&tl), Some(&deck))
+                .unwrap();
+            assert_eq!(res.tier, RoutingTier::Tier0Reflex);
+            assert_eq!(res.surface_directive.as_deref(), Some(SURFACE_CLEAR));
+            CardValidator::validate(&res.card).unwrap();
+        }
+
+        // 6. Generative intents MUST keep surface_directive == None (including payments, weather, calc, wiki, quiz)
+        let weather = router
+            .route_intent("usr_demo", "c'est quoi la météo", &prefs, Some(&tl))
+            .unwrap();
+        assert_eq!(weather.surface_directive, None);
+        let weather_node = weather
+            .card
+            .nodes
+            .iter()
+            .find_map(|n| match n {
+                PrimitiveNode::WeatherWidget(w) => Some(w),
+                _ => None,
+            })
+            .expect("expected WeatherWidget for 'c'est quoi la météo'");
+        assert_eq!(weather_node.city, "Paris");
+
+        let p2p = router
+            .route_intent("usr_demo", "envoyer 25€ à Camille", &prefs, Some(&tl))
+            .unwrap();
+        assert_eq!(p2p.surface_directive, None);
+        assert!(p2p.issued_challenge.is_some());
+        assert!(p2p
+            .card
+            .nodes
+            .iter()
+            .any(|n| matches!(n, PrimitiveNode::VerifiedPayTrigger(_))));
+
+        for gen_query in [
+            "payer 12.50 boulangerie",
+            "split 48 3",
+            "abo netflix stop",
+            "geler spotify",
+            "resto 15e 5min",
+            "ticket metro",
+            "(1250 * 1.2) / 3",
+            "25000 yen en eur",
+            "qui est emmanuel macron",
+            "quiz histoire",
+            "Bitcoin & Finance",
+            "rdv banque 14h15",
+            "ma journée",
+        ] {
+            let res = router
+                .route_intent_with_deck("usr_demo", gen_query, &prefs, Some(&tl), Some(&deck))
+                .unwrap();
+            assert_eq!(
+                res.surface_directive, None,
+                "generative query '{gen_query}' must keep surface_directive == None"
+            );
+            CardValidator::validate(&res.card).unwrap();
+        }
     }
 }

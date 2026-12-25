@@ -62,6 +62,24 @@ public enum LiquidTokens {
             }
         }
 
+        /// Dynamic ambient OLED aurora tint synced to the materialized surface (Zero Purple).
+        public static func auroraTint(for surface: ActiveSurface) -> Color {
+            switch surface {
+            case .empty:
+                return accentAction
+            case .bank:
+                return accentFinance
+            case .timeline:
+                return accentCyan
+            case .projects:
+                return accentAction
+            case .nearby:
+                return accentAlert
+            case .generated(let card):
+                return accent(for: card.tone)
+            }
+        }
+
         /// Resolves a semantic tone to its exact functional accent color.
         public static func accent(for tone: SemanticTone) -> Color {
             switch tone {
@@ -81,7 +99,7 @@ public enum LiquidTokens {
 
     public enum Brand {
         public static let name: String = "Qelya"
-        public static let version: String = "0.5.0"
+        public static let version: String = "0.6.0"
         public static let taglineFR: String = "Votre quotidien, sans friction"
     }
 

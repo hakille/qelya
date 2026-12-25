@@ -270,7 +270,7 @@ fun MasterDeckPager(
 // ============================================================================
 
 @Composable
-private fun ArgentMasterCard(
+fun ArgentMasterCard(
     vault: VaultDeckState,
     spendingSeries: List<SpendingDayPoint>,
     onToggleFreeze: (String) -> Unit,
@@ -610,7 +610,7 @@ private fun BudgetPaceArcCard(vault: VaultDeckState) {
 // ============================================================================
 
 @Composable
-private fun TempsMasterCard(
+fun TempsMasterCard(
     timeline: LivingTimelineState,
     onTriggerIntent: (String) -> Unit,
     onSendDelaySms: () -> Unit,
@@ -850,7 +850,7 @@ private fun TempsMasterCard(
 // ============================================================================
 
 @Composable
-private fun ProjetsMasterCard(
+fun ProjetsMasterCard(
     projects: List<ExecutionProjectItem>,
     onToggleProject: (String) -> Unit,
     onAddProject: (title: String, category: String, nextAction: String, dueHint: String) -> Unit
@@ -1119,7 +1119,7 @@ private fun ProjetsMasterCard(
 // ============================================================================
 
 @Composable
-private fun AutourMasterCard(
+fun AutourMasterCard(
     radar: SpatialRadarState,
     onLaunchIntent: (String) -> Unit
 ) {

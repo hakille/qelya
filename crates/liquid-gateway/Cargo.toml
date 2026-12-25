@@ -1,8 +1,8 @@
 [package]
 name = "liquid-gateway"
-version = "0.5.0"
+version = "0.6.0"
 edition = "2021"
-description = "Dual-stack Edge Gateway (QUIC/LCBP + Axum HTTP/REST + Binary WebSocket) for Qelya v0.5.0"
+description = "Dual-stack Edge Gateway (QUIC/LCBP + Axum HTTP/REST + Binary WebSocket) for Qelya v0.6.0"
 license = "MIT"
 
 [lib]

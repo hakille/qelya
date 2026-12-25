@@ -7,6 +7,7 @@ import './styles/master-deck.css';
 import './styles/ephemeral-stack.css';
 import './styles/omni-bar.css';
 import './styles/overlays.css';
+import './styles/v6-intent-canvas.css';
 import { App } from './App';
 
 ReactDOM.createRoot(document.getElementById('root')!).render(

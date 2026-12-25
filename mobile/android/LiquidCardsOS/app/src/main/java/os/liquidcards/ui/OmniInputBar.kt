@@ -6,7 +6,7 @@ import android.speech.RecognizerIntent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -15,23 +15,20 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -44,107 +41,50 @@ import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import kotlinx.coroutines.delay
 import os.liquidcards.design.LiquidTokens
 
-private data class QuickDockChip(
-    val id: String,
-    val label: String,
-    val intentQuery: String? = null
-)
-
-private val RotatingPlaceholders = listOf(
-    "Dis Qelya… météo, calcul, savoir",
-    "Dis Qelya… météo à Paris",
-    "Dis Qelya… simuler un prêt",
-    "Dis Qelya… qui est Marie Curie",
-    "Dis Qelya… convertir 150 USD"
-)
-
-private val QuickDockChips = listOf(
-    QuickDockChip("meteo", "☀️ Météo", "météo paris"),
-    QuickDockChip("calcul", "🧮 Calcul", "convertir 150 USD en EUR"),
-    QuickDockChip("savoir", "🌍 Savoir", "qui est marie curie"),
-    QuickDockChip("quiz", "🎯 Quiz", "quiz culture"),
-    QuickDockChip("routines", "⚡ Routines", null),
-    QuickDockChip("historique", "🕒 Historique", null)
-)
-
 /**
- * Persistent Bottom Thumb-Zone Omni-Input Dock for Qelya v0.5.0.
- *
- * - Single-row scrollable Quick Action Chip Strip (`☀️ Météo`, `🧮 Calcul`, `🌍 Savoir`, `🎯 Quiz`, `⚡ Routines`, `🕒 Historique`)
- * - Crisp rotating non-truncating French placeholders cycling every 5s
- * - Real Android French Speech Recognition (`RecognizerIntent.ACTION_RECOGNIZE_SPEECH`)
- *   with animated pulsing waveform + graceful fallback when unavailable
- * - Direct L'Œil Camera Vision trigger
+ * Reusable French Android Speech Recognition launcher shared between the
+ * center [os.liquidcards.design.QelyaLivingOrb] and the bottom [OmniInputBar] mic trigger.
  */
 @Composable
-fun OmniInputBar(
-    queryText: String,
-    isVisionHolding: Boolean,
-    isVoiceHolding: Boolean,
-    hasActiveEphemeralCard: Boolean,
-    hapticsEnabled: Boolean = true,
-    onQueryChange: (String) -> Unit,
-    onSubmitQuery: () -> Unit,
-    onQuickIntent: (String) -> Unit = {},
-    onOpenRoutines: () -> Unit = {},
-    onOpenHistory: () -> Unit = {},
-    onOpenVisionViewfinder: () -> Unit,
-    onVoiceHoldChanged: (Boolean) -> Unit,
-    onVoiceTranscript: (String) -> Unit = {},
-    onVoiceReleaseMutate: () -> Unit = {},
-    modifier: Modifier = Modifier
-) {
+fun rememberFrenchVoiceLauncher(
+    hapticsEnabled: Boolean,
+    onListeningChanged: (Boolean) -> Unit,
+    onTranscript: (String) -> Unit,
+    onUnavailableFallback: () -> Unit
+): () -> Unit {
     val haptic = LocalHapticFeedback.current
-    var placeholderIndex by remember { mutableIntStateOf(0) }
-    var isVoiceListening by remember { mutableStateOf(false) }
-
-    // Rotate concise non-truncating placeholders every 5 seconds when input is empty
-    LaunchedEffect(queryText.isEmpty()) {
-        if (queryText.isEmpty()) {
-            while (true) {
-                delay(5_000L)
-                placeholderIndex = (placeholderIndex + 1) % RotatingPlaceholders.size
-            }
-        }
-    }
-
     val speechLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
     ) { result ->
-        isVoiceListening = false
-        onVoiceHoldChanged(false)
+        onListeningChanged(false)
         if (result.resultCode == Activity.RESULT_OK) {
             val matches = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
             val spoken = matches?.firstOrNull()?.trim()
             if (!spoken.isNullOrBlank()) {
-                onVoiceTranscript(spoken)
+                onTranscript(spoken)
             }
         }
     }
 
-    fun launchFrenchSpeechRecognition() {
+    return {
         if (hapticsEnabled) {
             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
         }
@@ -154,231 +94,204 @@ fun OmniInputBar(
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "fr-FR")
             putExtra(RecognizerIntent.EXTRA_PROMPT, "Parlez à Qelya…")
         }
-        isVoiceListening = true
-        onVoiceHoldChanged(true)
+        onListeningChanged(true)
         runCatching {
             speechLauncher.launch(speechIntent)
         }.onFailure {
-            // Graceful fallback on devices/emulators without Google Speech Services
-            isVoiceListening = false
-            onVoiceHoldChanged(false)
-            onVoiceReleaseMutate()
+            onListeningChanged(false)
+            onUnavailableFallback()
         }
     }
+}
 
-    val listeningActive = isVoiceListening || isVoiceHolding
+/**
+ * Floating Zero-Chrome Obsidian Glass Input Dock for Qelya v0.6.0.
+ *
+ * - ZERO suggestion chips, ZERO clutter
+ * - Left: subtle circular L'Œil camera button (CameraX visual scan)
+ * - Center: clean minimalist input with non-truncating `"Dis Qelya…"` placeholder
+ * - Right: circular Microphone button (real French `RecognizerIntent` with animated waveform
+ *   when listening) smoothly morphing into an Emerald Send (`↑`) button as soon as text is typed
+ */
+@Composable
+fun OmniInputBar(
+    queryText: String,
+    isVisionActive: Boolean,
+    isVoiceListening: Boolean,
+    hapticsEnabled: Boolean = true,
+    onQueryChange: (String) -> Unit,
+    onSubmitQuery: () -> Unit,
+    onOpenVisionViewfinder: () -> Unit,
+    onMicClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val haptic = LocalHapticFeedback.current
+    val hasQuery = queryText.isNotBlank()
 
-    Column(
+    val capsuleBorderColor by animateColorAsState(
+        targetValue = when {
+            isVoiceListening -> LiquidTokens.Colors.OrbCyan.copy(alpha = 0.65f)
+            hasQuery -> LiquidTokens.Colors.AccentFinance.copy(alpha = 0.55f)
+            else -> Color(0xFF23304A).copy(alpha = 0.85f)
+        },
+        animationSpec = tween(durationMillis = 260),
+        label = "omniCapsuleBorder"
+    )
+
+    val capsuleShape = RoundedCornerShape(32.dp)
+
+    Row(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(7.dp)
+            .padding(horizontal = 18.dp)
+            .height(58.dp)
+            .clip(capsuleShape)
+            .background(
+                Brush.verticalGradient(
+                    colors = listOf(
+                        Color(0xEB141C2E),
+                        Color(0xF50E1525)
+                    )
+                )
+            )
+            .border(1.dp, capsuleBorderColor, capsuleShape)
+            .padding(horizontal = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        // Active Voice / Vision Listening Banner with Pulsing Waveform
-        AnimatedVisibility(visible = isVisionHolding || listeningActive) {
-            val activeAccent = if (isVisionHolding) LiquidTokens.Colors.AccentFinance else LiquidTokens.Colors.AccentAction
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(LiquidTokens.Colors.CardSurface)
-                    .border(1.dp, activeAccent, RoundedCornerShape(14.dp))
-                    .padding(horizontal = 14.dp, vertical = 9.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                VoicePulseWaveform(accent = activeAccent)
-                Text(
-                    text = when {
-                        isVisionHolding -> "L'Œil actif — Analyse en cours"
-                        hasActiveEphemeralCard -> "Écoute vocale française — Ajustez la carte…"
-                        else -> "Écoute vocale française — Parlez à Qelya…"
-                    },
-                    style = LiquidTokens.TypographyTokens.Caption,
-                    color = LiquidTokens.Colors.TextPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-        }
-
-        // Single-Row Scrollable Quick Action Chip Strip (hidden while typing or when ephemeral card is open)
-        AnimatedVisibility(visible = !hasActiveEphemeralCard && queryText.isEmpty() && !listeningActive) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(7.dp)
-            ) {
-                QuickDockChips.forEach { chip ->
-                    Box(
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(LiquidTokens.Colors.CardSurface.copy(alpha = 0.94f))
-                            .border(1.dp, LiquidTokens.Colors.CardBorder, CircleShape)
-                            .clickable {
-                                if (hapticsEnabled) {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                }
-                                when (chip.id) {
-                                    "routines" -> onOpenRoutines()
-                                    "historique" -> onOpenHistory()
-                                    else -> chip.intentQuery?.let(onQuickIntent)
-                                }
-                            }
-                            .padding(horizontal = 11.dp, vertical = 6.dp)
-                    ) {
-                        Text(
-                            text = chip.label,
-                            style = LiquidTokens.TypographyTokens.Caption,
-                            color = LiquidTokens.Colors.TextPrimary,
-                            maxLines = 1
-                        )
-                    }
-                }
-            }
-        }
-
-        // Bottom Thumb Capsule
-        Row(
+        // Left: Subtle Circular L'Œil Camera Button
+        Box(
             modifier = Modifier
-                .fillMaxWidth()
-                .height(LiquidTokens.Layout.OmniBarHeight)
-                .clip(RoundedCornerShape(30.dp))
-                .background(LiquidTokens.Colors.CardSurface)
-                .border(LiquidTokens.Layout.BorderWidth, LiquidTokens.Colors.CardBorder, RoundedCornerShape(30.dp))
-                .padding(horizontal = 9.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                .size(42.dp)
+                .clip(CircleShape)
+                .background(
+                    if (isVisionActive) LiquidTokens.Colors.AccentFinance
+                    else Color(0xFF192338).copy(alpha = 0.90f)
+                )
+                .border(
+                    width = 1.dp,
+                    color = if (isVisionActive) LiquidTokens.Colors.AccentFinance
+                    else Color(0xFF283652).copy(alpha = 0.8f),
+                    shape = CircleShape
+                )
+                .clickable {
+                    if (hapticsEnabled) {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    }
+                    onOpenVisionViewfinder()
+                },
+            contentAlignment = Alignment.Center
         ) {
-            // L'Œil Instant Camera Vision Button
-            Box(
-                modifier = Modifier
-                    .size(42.dp)
-                    .clip(CircleShape)
-                    .background(
-                        if (isVisionHolding) LiquidTokens.Colors.AccentFinance
-                        else LiquidTokens.Colors.CardSurfaceElevated
-                    )
-                    .border(
-                        1.dp,
-                        if (isVisionHolding) LiquidTokens.Colors.AccentFinance else LiquidTokens.Colors.CardBorder,
-                        CircleShape
-                    )
-                    .clickable {
-                        if (hapticsEnabled) {
-                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        }
-                        onOpenVisionViewfinder()
-                    },
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Filled.CenterFocusWeak,
-                    contentDescription = "L'Œil Vision Caméra",
-                    tint = if (isVisionHolding) LiquidTokens.Colors.CanvasBackground else LiquidTokens.Colors.AccentFinance,
-                    modifier = Modifier.size(20.dp)
+            Icon(
+                imageVector = Icons.Filled.CenterFocusWeak,
+                contentDescription = "L'Œil Caméra",
+                tint = if (isVisionActive) LiquidTokens.Colors.CanvasBackgroundDeep
+                else LiquidTokens.Colors.TextWhisper,
+                modifier = Modifier.size(19.dp)
+            )
+        }
+
+        // Center: Clean Minimalist Input with Non-Truncating "Dis Qelya…" Placeholder
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .padding(horizontal = 4.dp),
+            contentAlignment = Alignment.CenterStart
+        ) {
+            if (queryText.isEmpty()) {
+                Text(
+                    text = if (isVoiceListening) "Je vous écoute…" else "Dis Qelya…",
+                    style = LiquidTokens.TypographyTokens.Body.copy(
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Normal
+                    ),
+                    color = if (isVoiceListening) LiquidTokens.Colors.OrbCyan else LiquidTokens.Colors.TextWhisper,
+                    maxLines = 1,
+                    softWrap = false
                 )
             }
-
-            // Telegraphic Text Input Capsule with Animated Non-Truncating Placeholder
-            Row(
-                modifier = Modifier
-                    .weight(1f)
-                    .height(42.dp)
-                    .clip(CircleShape)
-                    .background(LiquidTokens.Colors.SurfaceInset)
-                    .border(1.dp, LiquidTokens.Colors.CardBorder, CircleShape)
-                    .padding(horizontal = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Box(
-                    modifier = Modifier.weight(1f),
-                    contentAlignment = Alignment.CenterStart
-                ) {
-                    if (queryText.isEmpty()) {
-                        AnimatedContent(
-                            targetState = RotatingPlaceholders[placeholderIndex],
-                            transitionSpec = {
-                                (fadeIn(tween(260)) + slideInVertically { it / 3 }) togetherWith
-                                    (fadeOut(tween(200)) + slideOutVertically { -it / 3 })
-                            },
-                            label = "omniPlaceholder"
-                        ) { hint ->
-                            Text(
-                                text = hint,
-                                style = LiquidTokens.TypographyTokens.Body.copy(fontSize = 13.sp),
-                                color = LiquidTokens.Colors.TextSecondary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+            BasicTextField(
+                value = queryText,
+                onValueChange = onQueryChange,
+                singleLine = true,
+                textStyle = LiquidTokens.TypographyTokens.Body.copy(
+                    fontSize = 15.sp,
+                    color = LiquidTokens.Colors.TextPrimary
+                ),
+                cursorBrush = SolidColor(LiquidTokens.Colors.OrbCyan),
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                keyboardActions = KeyboardActions(
+                    onSend = {
+                        if (queryText.isNotBlank()) {
+                            onSubmitQuery()
                         }
                     }
-                    BasicTextField(
-                        value = queryText,
-                        onValueChange = onQueryChange,
-                        singleLine = true,
-                        textStyle = LiquidTokens.TypographyTokens.Body.copy(
-                            fontSize = 13.5.sp,
-                            color = LiquidTokens.Colors.TextPrimary
-                        ),
-                        cursorBrush = SolidColor(LiquidTokens.Colors.AccentAction),
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                        keyboardActions = KeyboardActions(onSend = { onSubmitQuery() }),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
+                ),
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
 
-                if (queryText.isNotBlank()) {
-                    Box(
-                        modifier = Modifier
-                            .size(28.dp)
-                            .clip(CircleShape)
-                            .background(LiquidTokens.Colors.AccentAction)
-                            .clickable(onClick = onSubmitQuery),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            Icons.Filled.ArrowUpward,
-                            contentDescription = "Envoyer",
-                            tint = LiquidTokens.Colors.TextPrimary,
-                            modifier = Modifier.size(16.dp)
-                        )
-                    }
-                }
-            }
-
-            // Real French Speech Recognition Button with Animated Pulsing Waveform
-            Box(
-                modifier = Modifier
-                    .size(42.dp)
-                    .clip(CircleShape)
-                    .background(
-                        if (listeningActive) LiquidTokens.Colors.AccentAction
-                        else LiquidTokens.Colors.CardSurfaceElevated
-                    )
-                    .border(
-                        1.dp,
-                        if (listeningActive) LiquidTokens.Colors.AccentAction else LiquidTokens.Colors.CardBorder,
-                        CircleShape
-                    )
-                    .clickable { launchFrenchSpeechRecognition() },
-                contentAlignment = Alignment.Center
-            ) {
-                if (listeningActive) {
-                    VoicePulseWaveform(
-                        accent = LiquidTokens.Colors.CanvasBackground,
-                        barCount = 3,
-                        compact = true
-                    )
-                } else {
+        // Right: Circular Microphone Button that smoothly morphs into Emerald Send (↑) when typing
+        AnimatedContent(
+            targetState = hasQuery,
+            transitionSpec = {
+                (fadeIn(tween(180)) + scaleIn(initialScale = 0.82f, animationSpec = tween(220))) togetherWith
+                    (fadeOut(tween(140)) + scaleOut(targetScale = 0.82f, animationSpec = tween(180)))
+            },
+            label = "micToSendMorph"
+        ) { showSend ->
+            if (showSend) {
+                Box(
+                    modifier = Modifier
+                        .size(42.dp)
+                        .clip(CircleShape)
+                        .background(LiquidTokens.Colors.AccentFinance)
+                        .clickable {
+                            if (hapticsEnabled) {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            }
+                            onSubmitQuery()
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
                     Icon(
-                        imageVector = Icons.Filled.Mic,
-                        contentDescription = "Dictée vocale française",
-                        tint = LiquidTokens.Colors.AccentAction,
+                        imageVector = Icons.Filled.ArrowUpward,
+                        contentDescription = "Envoyer",
+                        tint = LiquidTokens.Colors.CanvasBackgroundDeep,
                         modifier = Modifier.size(20.dp)
                     )
+                }
+            } else {
+                Box(
+                    modifier = Modifier
+                        .size(42.dp)
+                        .clip(CircleShape)
+                        .background(
+                            if (isVoiceListening) LiquidTokens.Colors.OrbCyan
+                            else Color(0xFF192338).copy(alpha = 0.90f)
+                        )
+                        .border(
+                            width = 1.dp,
+                            color = if (isVoiceListening) LiquidTokens.Colors.OrbCyan
+                            else Color(0xFF283652).copy(alpha = 0.8f),
+                            shape = CircleShape
+                        )
+                        .clickable(onClick = onMicClick),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (isVoiceListening) {
+                        VoicePulseWaveform(
+                            accent = LiquidTokens.Colors.CanvasBackgroundDeep,
+                            barCount = 3
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Filled.Mic,
+                            contentDescription = "Parler à Qelya",
+                            tint = LiquidTokens.Colors.OrbCyan,
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
                 }
             }
         }
@@ -387,42 +300,38 @@ fun OmniInputBar(
 
 @Composable
 private fun VoicePulseWaveform(
-    accent: androidx.compose.ui.graphics.Color,
-    barCount: Int = 5,
-    compact: Boolean = false
+    accent: Color,
+    barCount: Int = 3
 ) {
     val transition = rememberInfiniteTransition(label = "voiceWave")
     val phaseA by transition.animateFloat(
-        initialValue = 0.25f,
+        initialValue = 0.28f,
         targetValue = 1.0f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 420, easing = FastOutSlowInEasing),
+            animation = tween(durationMillis = 380, easing = FastOutSlowInEasing),
             repeatMode = RepeatMode.Reverse
         ),
         label = "waveA"
     )
     val phaseB by transition.animateFloat(
-        initialValue = 0.95f,
+        initialValue = 0.96f,
         targetValue = 0.30f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 520, easing = FastOutSlowInEasing),
+            animation = tween(durationMillis = 480, easing = FastOutSlowInEasing),
             repeatMode = RepeatMode.Reverse
         ),
         label = "waveB"
     )
 
-    val widthDp = if (compact) 18.dp else 26.dp
-    val heightDp = if (compact) 16.dp else 18.dp
-
-    Canvas(modifier = Modifier.size(width = widthDp, height = heightDp)) {
+    Canvas(modifier = Modifier.size(width = 18.dp, height = 16.dp)) {
         val barW = size.width / (barCount * 1.9f)
         val gap = (size.width - barW * barCount) / (barCount - 1).coerceAtLeast(1)
         for (i in 0 until barCount) {
             val hFrac = when (i % 3) {
                 0 -> phaseA
                 1 -> phaseB
-                else -> (phaseA + phaseB) * 0.55f
-            }.coerceIn(0.25f, 1f)
+                else -> (phaseA + phaseB) * 0.58f
+            }.coerceIn(0.28f, 1f)
             val barH = size.height * hFrac
             val top = (size.height - barH) * 0.5f
             val left = i * (barW + gap)

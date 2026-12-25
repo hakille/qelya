@@ -826,6 +826,206 @@ enum class OmniInputMode {
     VOICE_MUTATION_HOLD
 }
 
+// MARK: - v0.6.0 Pure Intent-First Active Surface & Natural Intent Router
+
+sealed interface ActiveSurface {
+    data object Empty : ActiveSurface
+    data object Bank : ActiveSurface
+    data object Timeline : ActiveSurface
+    data object Projects : ActiveSurface
+    data object Nearby : ActiveSurface
+    data class Generated(val card: EphemeralCard) : ActiveSurface
+}
+
+data class DirectPaymentRequest(
+    val recipientName: String,
+    val amountMinor: Long,
+    val note: String
+)
+
+sealed interface IntentRoute {
+    data object Clear : IntentRoute
+    data class Surface(val surface: ActiveSurface) : IntentRoute
+    data object Generated : IntentRoute
+}
+
+/**
+ * Pure French & English natural intent router for Qelya v0.6.0.
+ * Decides in 0ms whether a prompt dissolves the canvas, summons a native OS surface
+ * (Bank, Timeline, Projects, Nearby), or runs the live generative card pipeline.
+ */
+object QelyaIntentRouter {
+
+    private val CLEAR_EXACT_PHRASES: Set<String> = setOf(
+        "efface", "effacer", "efface tout", "efface l'écran", "efface l'ecran",
+        "ferme", "fermer", "ferme tout", "ferme ça", "ferme ca", "ferme l'écran", "ferme l'ecran",
+        "vide", "vider", "vide l'écran", "vide l'ecran", "vider l'écran", "vider l'ecran",
+        "écran vide", "ecran vide", "accueil", "retour accueil", "retour à l'accueil", "retour a l'accueil",
+        "rien", "plus rien", "retour au calme", "calme", "nettoie", "nettoyer", "nettoie l'écran", "nettoie l'ecran",
+        "clear", "clear screen", "close", "close all", "home", "reset", "empty"
+    )
+
+    private val CLEAR_PREFIXES: List<String> = listOf(
+        "efface ", "effacer ", "ferme ", "fermer ", "vide l'", "vider l'",
+        "retour au calme", "retour à l'accueil", "retour a l'accueil", "clear ", "close "
+    )
+
+    private val DIRECT_PAYMENT_REGEX = Regex(
+        """(?i)\b(?:envoyer|envoie|envoi|virer|vire|virement|payer|paie|paye|transférer|transferer|régler|regler|send|pay)\b.*?(\d+(?:[.,]\d{1,2})?)\s*(?:€|euros?|eur|\$|usd)?(?:\s+(?:à|a|pour|to|chez)\s+([a-zA-ZÀ-ÿ0-9' -]{2,32}))?"""
+    )
+
+    private val WORD_CB_REGEX = Regex("""\bcb\b""")
+    private val WORD_RDV_REGEX = Regex("""\brdv\b""")
+    private val WORD_CARTE_REGEX = Regex("""\bcarte\b""")
+    private val WORD_MAP_REGEX = Regex("""\bmap\b""")
+
+    fun parseDirectPaymentIntent(rawQuery: String): DirectPaymentRequest? {
+        val trimmed = rawQuery.trim()
+        val match = DIRECT_PAYMENT_REGEX.find(trimmed) ?: return null
+        val amountDouble = match.groupValues[1].replace(',', '.').toDoubleOrNull() ?: return null
+        if (amountDouble <= 0.0 || amountDouble > 100_000.0) return null
+        val amountMinor = Math.round(amountDouble * 100.0)
+        val rawRecipient = match.groupValues.getOrNull(2)?.trim(' ', '?', '!', '.', ',', ';', ':').orEmpty()
+        val recipient = if (rawRecipient.isNotBlank()) {
+            rawRecipient.split(Regex("""\s+""")).joinToString(" ") { part ->
+                part.replaceFirstChar { it.titlecase(Locale.FRANCE) }
+            }
+        } else {
+            "Paiement rapide"
+        }
+        val lower = trimmed.lowercase(Locale.FRANCE)
+        val note = if (lower.startsWith("payer") || lower.startsWith("paie") || lower.startsWith("paye") || lower.startsWith("régler") || lower.startsWith("regler")) {
+            "Paiement instantané Qelya"
+        } else {
+            "Envoi instantané Qelya"
+        }
+        return DirectPaymentRequest(
+            recipientName = recipient,
+            amountMinor = amountMinor,
+            note = note
+        )
+    }
+
+    fun classify(rawQuery: String): IntentRoute {
+        val trimmed = rawQuery.trim()
+        if (trimmed.isEmpty()) return IntentRoute.Clear
+
+        val lower = trimmed.lowercase(Locale.FRANCE)
+        val normalized = lower.trim(' ', '?', '!', '.', ',', ';', ':')
+
+        // 1. Clear / dissolve back to the serene Empty Canvas
+        if (normalized in CLEAR_EXACT_PHRASES ||
+            (CLEAR_PREFIXES.any { normalized.startsWith(it) } && normalized.length <= 36)
+        ) {
+            return IntentRoute.Clear
+        }
+
+        // 2. Explicit high-priority generative intents (never hijacked by native surfaces)
+        if (isWeatherQuery(lower)) return IntentRoute.Generated
+        if (isQuizQuery(lower)) return IntentRoute.Generated
+        if (isExplicitKnowledgeQuery(lower)) return IntentRoute.Generated
+        if (parseDirectPaymentIntent(trimmed) != null) return IntentRoute.Generated
+
+        val isBankCardPhrase = lower.contains("carte de crédit") || lower.contains("carte de credit") ||
+            lower.contains("carte bancaire") || lower.contains("carte virtuelle") ||
+            lower.contains("ma carte") || lower.contains("carte bleue") || lower.contains("carte titane")
+
+        if (!isBankCardPhrase && QelyaMathAndFxEngine.looksLikeCalculationQuery(trimmed)) {
+            return IntentRoute.Generated
+        }
+
+        if (isSpecializedGeneratedCardQuery(lower)) return IntentRoute.Generated
+
+        // 3. Native OS Surfaces (Bank, Timeline, Projects, Nearby)
+        if (isBankSurfaceQuery(lower, isBankCardPhrase)) {
+            return IntentRoute.Surface(ActiveSurface.Bank)
+        }
+        if (isTimelineSurfaceQuery(lower)) {
+            return IntentRoute.Surface(ActiveSurface.Timeline)
+        }
+        if (isProjectsSurfaceQuery(lower)) {
+            return IntentRoute.Surface(ActiveSurface.Projects)
+        }
+        if (isNearbySurfaceQuery(lower, normalized)) {
+            return IntentRoute.Surface(ActiveSurface.Nearby)
+        }
+
+        // 4. Everything else runs through the live generative card pipeline
+        return IntentRoute.Generated
+    }
+
+    private fun isWeatherQuery(lower: String): Boolean =
+        lower.contains("météo") || lower.contains("meteo") || lower.contains("pluie") ||
+            lower.contains("quel temps") || lower.startsWith("temps à") || lower.startsWith("temps a") ||
+            lower.contains("weather") || lower.contains("température") || lower.contains("temperature")
+
+    private fun isQuizQuery(lower: String): Boolean =
+        lower.contains("quiz") || lower.contains("teste-moi") || lower.contains("teste moi") ||
+            lower.contains("test de culture") || lower.contains("choisir un week") ||
+            (lower.contains("guide") && (lower.contains("week") || lower.contains("choisir")))
+
+    private fun isExplicitKnowledgeQuery(lower: String): Boolean =
+        lower.startsWith("qui est") || lower.startsWith("qui était") || lower.startsWith("qui etait") ||
+            lower.startsWith("c'est quoi") || lower.startsWith("qu'est-ce") ||
+            lower.startsWith("explique") || lower.startsWith("parle-moi") || lower.startsWith("parle moi") ||
+            lower.contains("définition") || lower.contains("definition") ||
+            lower.contains("wikip") || lower.contains("macron") ||
+            lower.contains("champs-élysées") || lower.contains("champs elysees") ||
+            lower.contains("champs élysées") || lower.contains("guide tokyo")
+
+    private fun isSpecializedGeneratedCardQuery(lower: String): Boolean =
+        lower.contains("partager addition") || lower.contains("partager l'addition") ||
+            lower.contains("partager la note") || lower.contains("split") ||
+            lower.contains("rer") || lower.contains("métro") || lower.contains("metro") ||
+            lower.contains("itinéraire") || lower.contains("itineraire") || lower.contains("rentrer") ||
+            lower.contains("tableau") || lower.contains("comparatif") || lower.contains("tgv") ||
+            lower.contains("forfait") || lower.contains("sony") || lower.contains("casque") ||
+            lower.contains("permission") || lower.contains("autoris") || lower.contains("gmail")
+
+    private fun isBankSurfaceQuery(lower: String, isBankCardPhrase: Boolean): Boolean =
+        isBankCardPhrase ||
+            lower.contains("compte en banque") || lower.contains("mon compte") ||
+            lower.contains("mes comptes") || lower.contains("ma banque") || lower.contains("banque") ||
+            lower.contains("solde") || lower.contains("argent") || lower.contains("budget") ||
+            lower.contains("reste à vivre") || lower.contains("reste a vivre") ||
+            lower.contains("titane") || WORD_CB_REGEX.containsMatchIn(lower) ||
+            lower.contains("abonnement") || lower.contains("dépense") || lower.contains("depense") ||
+            lower.contains("finance") || lower.contains("portefeuille") ||
+            lower.contains("virement") || lower.contains("transaction") ||
+            lower.contains("bank") || lower.contains("wallet") || lower.contains("balance") ||
+            lower.contains("my card") || lower.contains("spending") || lower.contains("subscription")
+
+    private fun isTimelineSurfaceQuery(lower: String): Boolean =
+        lower.contains("agenda") || lower.contains("calendrier") || lower.contains("planning") ||
+            lower.contains("emploi du temps") || lower.contains("rendez-vous") ||
+            lower.contains("rendez vous") || WORD_RDV_REGEX.containsMatchIn(lower) ||
+            lower.contains("focus") || lower.contains("journée") || lower.contains("journee") ||
+            lower.contains("programme") || lower.contains("mon temps") ||
+            lower.contains("timeline") || lower.contains("schedule") || lower.contains("calendar") ||
+            lower.contains("my day") || lower.contains("meetings")
+
+    private fun isProjectsSurfaceQuery(lower: String): Boolean =
+        lower.contains("projet") || lower.contains("tâche") || lower.contains("tache") ||
+            lower.contains("todo") || lower.contains("to-do") || lower.contains("to do") ||
+            lower.contains("objectif") || lower.contains("roadmap") || lower.contains("lancement") ||
+            lower.contains("mes actions") || lower.contains("projects") ||
+            lower.contains("tasks") || lower.contains("goals")
+
+    private fun isNearbySurfaceQuery(lower: String, normalized: String): Boolean =
+        lower.contains("autour") || lower.contains("à proximité") || lower.contains("a proximite") ||
+            lower.contains("proximité") || lower.contains("proximite") ||
+            lower.contains("lieux") || lower.contains("où manger") || lower.contains("ou manger") ||
+            lower.contains("café") || lower.contains("cafe") ||
+            lower.contains("restaurant") || lower.contains("resto") ||
+            lower.contains("marais") || lower.contains("carte locale") ||
+            lower.contains("quartier") || lower.contains("nearby") ||
+            lower.contains("around me") || lower.contains("places") ||
+            WORD_MAP_REGEX.containsMatchIn(lower) ||
+            normalized == "carte" || normalized == "la carte" ||
+            lower.contains("voir la carte") || lower.contains("ouvrir la carte") ||
+            (WORD_CARTE_REGEX.containsMatchIn(lower) && (lower.contains("paris") || lower.contains("ville") || lower.contains("rue")))
+}
+
 data class LiquidUiState(
     val activeMasterCard: MasterCardKind = MasterCardKind.VAULT_PAY,
     val vaultState: VaultDeckState = LocalLiquidCoreBridge.defaultVaultState(),
@@ -833,6 +1033,10 @@ data class LiquidUiState(
     val executionProjects: List<ExecutionProjectItem> = LocalLiquidCoreBridge.defaultExecutionProjects(),
     val spatialRadar: SpatialRadarState = LocalLiquidCoreBridge.defaultSpatialRadar(),
     val ephemeralStack: List<EphemeralCard> = emptyList(),
+    // v0.6.0 Pure Intent-First Zero-Chrome Surface State
+    val activeSurface: ActiveSurface = ActiveSurface.Empty,
+    val surfaceHistory: List<ActiveSurface> = emptyList(),
+    val lastUserPrompt: String? = null,
     val proactivePulses: List<ProactivePulse> = LocalLiquidCoreBridge.defaultProactivePulses(),
     val proactiveRoutines: List<ProactiveRoutine> = LocalLiquidCoreBridge.defaultProactiveRoutines(),
     val autonomyPolicy: AutonomyPolicy = LocalLiquidCoreBridge.defaultAutonomyPolicy(),
@@ -857,12 +1061,15 @@ data class LiquidUiState(
     val quizHighScore: Int = 0,
     val quizCurrentStreak: Int = 0,
     val quizBestStreak: Int = 0,
-    val onboardingCompleted: Boolean = false,
+    val onboardingCompleted: Boolean = true,
     val hapticsEnabled: Boolean = true,
     val savedGatewayUrl: String = "",
     val lastFxDate: String = "Taux de référence",
     val isVoiceListening: Boolean = false
 ) {
+    val activeEphemeralCard: EphemeralCard?
+        get() = (activeSurface as? ActiveSurface.Generated)?.card
+
     val activeTopPulse: ProactivePulse?
         get() = proactivePulses.filter { it.status == PulseStatus.ACTIVE }.minByOrNull { it.priority }
 
@@ -1091,10 +1298,106 @@ class LiquidCoreStore(
         persistCurrentState()
     }
 
-    fun dismissTopEphemeralCard() {
+    // MARK: - v0.6.0 Pure Intent-First Surface Navigation & Lifecycle
+
+    fun clearSurface() {
+        _state.update {
+            it.copy(
+                activeSurface = ActiveSurface.Empty,
+                ephemeralStack = emptyList(),
+                surfaceHistory = emptyList(),
+                lastUserPrompt = null,
+                omniQueryText = "",
+                isLiveIntentLoading = false,
+                liveIntentStageLabel = null,
+                lastErrorMessage = null
+            )
+        }
+    }
+
+    fun navigateBackSurface() {
         _state.update { current ->
-            if (current.ephemeralStack.isEmpty()) current
-            else current.copy(ephemeralStack = current.ephemeralStack.dropLast(1))
+            if (current.surfaceHistory.isEmpty()) {
+                current.copy(
+                    activeSurface = ActiveSurface.Empty,
+                    ephemeralStack = emptyList(),
+                    surfaceHistory = emptyList(),
+                    lastUserPrompt = null,
+                    isLiveIntentLoading = false,
+                    liveIntentStageLabel = null,
+                    lastErrorMessage = null
+                )
+            } else {
+                val previous = current.surfaceHistory.last()
+                val remainingHistory = current.surfaceHistory.dropLast(1)
+                current.copy(
+                    activeSurface = previous,
+                    surfaceHistory = remainingHistory,
+                    ephemeralStack = if (previous is ActiveSurface.Generated) listOf(previous.card) else emptyList(),
+                    activeMasterCard = masterCardFor(previous) ?: current.activeMasterCard,
+                    isLiveIntentLoading = false,
+                    liveIntentStageLabel = null,
+                    lastErrorMessage = null
+                )
+            }
+        }
+    }
+
+    fun openSurface(surface: ActiveSurface) {
+        if (surface is ActiveSurface.Empty) {
+            clearSurface()
+            return
+        }
+        openSurfaceInternal(surface = surface, userPrompt = null, clearQuery = false)
+    }
+
+    private fun openSurfaceInternal(
+        surface: ActiveSurface,
+        userPrompt: String?,
+        clearQuery: Boolean
+    ) {
+        _state.update { current ->
+            val sameGeneratedCard = current.activeSurface is ActiveSurface.Generated &&
+                surface is ActiveSurface.Generated &&
+                current.activeSurface.card.cardId == surface.card.cardId
+            val shouldPushHistory = current.activeSurface !is ActiveSurface.Empty &&
+                current.activeSurface != surface &&
+                !sameGeneratedCard
+            val nextHistory = if (shouldPushHistory) {
+                (current.surfaceHistory + current.activeSurface).takeLast(MAX_SURFACE_HISTORY)
+            } else {
+                current.surfaceHistory
+            }
+            current.copy(
+                activeSurface = surface,
+                surfaceHistory = nextHistory,
+                ephemeralStack = if (surface is ActiveSurface.Generated) listOf(surface.card) else emptyList(),
+                activeMasterCard = masterCardFor(surface) ?: current.activeMasterCard,
+                lastUserPrompt = userPrompt ?: current.lastUserPrompt,
+                omniQueryText = if (clearQuery) "" else current.omniQueryText,
+                isLiveIntentLoading = false,
+                liveIntentStageLabel = null,
+                lastErrorMessage = null
+            )
+        }
+    }
+
+    private fun masterCardFor(surface: ActiveSurface): MasterCardKind? = when (surface) {
+        ActiveSurface.Bank -> MasterCardKind.VAULT_PAY
+        ActiveSurface.Timeline -> MasterCardKind.LIVING_TIMELINE
+        ActiveSurface.Projects -> MasterCardKind.EXECUTION_DECK
+        ActiveSurface.Nearby -> MasterCardKind.SPATIAL_RADAR
+        ActiveSurface.Empty, is ActiveSurface.Generated -> null
+    }
+
+    fun dismissActiveCard() = dismissTopEphemeralCard()
+
+    fun dismissTopEphemeralCard() {
+        val current = _state.value
+        if (current.activeSurface is ActiveSurface.Generated) {
+            navigateBackSurface()
+        } else if (current.ephemeralStack.isNotEmpty()) {
+            _state.update { it.copy(ephemeralStack = it.ephemeralStack.dropLast(1)) }
         }
     }
 
@@ -1106,18 +1409,38 @@ class LiquidCoreStore(
         _state.update { it.copy(statusNotice = null) }
     }
 
+    suspend fun submitIntent(query: String) = submitTelegraphicIntent(query)
+
     suspend fun submitTelegraphicIntent(rawQuery: String) {
         val trimmed = rawQuery.trim()
         if (trimmed.isEmpty()) return
+
+        when (val route = QelyaIntentRouter.classify(trimmed)) {
+            IntentRoute.Clear -> {
+                clearSurface()
+                return
+            }
+            is IntentRoute.Surface -> {
+                openSurfaceInternal(
+                    surface = route.surface,
+                    userPrompt = trimmed,
+                    clearQuery = true
+                )
+                return
+            }
+            IntentRoute.Generated -> Unit
+        }
+
         _state.update {
             it.copy(
                 isLiveIntentLoading = true,
                 liveIntentStageLabel = loadingStageForQuery(trimmed),
+                lastUserPrompt = trimmed,
                 lastErrorMessage = null
             )
         }
         runCatching {
-            val card = bridge.dispatchTelegraphicIntent(trimmed, _state.value.ephemeralStack.lastOrNull()?.cardId)
+            val card = bridge.dispatchTelegraphicIntent(trimmed, _state.value.activeEphemeralCard?.cardId)
             val fxDate = bridge.currentFxSnapshot().date
             _state.update {
                 it.copy(
@@ -1126,7 +1449,7 @@ class LiquidCoreStore(
                     lastFxDate = fxDate
                 )
             }
-            pushOrReplaceCard(card, clearQuery = true, recordQuery = trimmed)
+            pushOrReplaceCard(card, clearQuery = true, recordQuery = trimmed, userPrompt = trimmed)
         }.onFailure { err ->
             _state.update {
                 it.copy(
@@ -1141,7 +1464,13 @@ class LiquidCoreStore(
     suspend fun launchQuizCategory(category: QuizCategory? = null, shuffle: Boolean = true) {
         runCatching {
             val card = bridge.dispatchQuizCategory(category, shuffle)
-            pushOrReplaceCard(card, clearQuery = false, recordQuery = "quiz ${category?.label ?: "complet"}")
+            val promptLabel = if (category != null) "Quiz · ${category.label}" else "Quiz Qelya"
+            pushOrReplaceCard(
+                card = card,
+                clearQuery = false,
+                recordQuery = "quiz ${category?.label ?: "complet"}",
+                userPrompt = promptLabel
+            )
         }.onFailure { err ->
             _state.update { it.copy(lastErrorMessage = err.message) }
         }
@@ -1176,7 +1505,7 @@ class LiquidCoreStore(
         val entry = _state.value.cardHistory.find { it.id == entryId } ?: return
         val cached = cardCacheByHistoryId[entryId]
         if (cached != null) {
-            pushOrReplaceCard(cached, clearQuery = false, recordQuery = null)
+            pushOrReplaceCard(cached, clearQuery = false, recordQuery = null, userPrompt = entry.query.ifBlank { entry.title })
         } else {
             submitTelegraphicIntent(entry.query.ifBlank { entry.title })
         }
@@ -1228,6 +1557,11 @@ class LiquidCoreStore(
         return details.trim()
     }
 
+    suspend fun analyzeVisionScene(
+        sceneId: String = "retail_product",
+        ocrHint: String = "Sony WH-1000XM5 · 349,00 € · Magasin"
+    ) = triggerVisionCapture(sceneId, ocrHint)
+
     suspend fun triggerVisionCapture(
         sceneId: String = "retail_product",
         ocrHint: String = "Sony WH-1000XM5 · 349,00 € · Magasin"
@@ -1235,16 +1569,28 @@ class LiquidCoreStore(
         runCatching {
             val card = bridge.dispatchVisionCapture(sceneId, ocrHint)
             _state.update { it.copy(isVisionViewfinderOpen = false) }
-            pushOrReplaceCard(card, clearQuery = false, recordQuery = ocrHint)
+            pushOrReplaceCard(card, clearQuery = false, recordQuery = ocrHint, userPrompt = "L'Œil · $ocrHint")
         }.onFailure { err ->
             _state.update { it.copy(lastErrorMessage = err.message) }
         }
     }
 
+    suspend fun mutateActiveCard(transcript: String) = triggerVoiceMutation(transcript)
+
     suspend fun triggerVoiceMutation(transcript: String) {
+        val trimmed = transcript.trim()
+        if (trimmed.isEmpty()) return
+        if (QelyaIntentRouter.classify(trimmed) is IntentRoute.Clear) {
+            clearSurface()
+            return
+        }
+        if (_state.value.activeSurface !is ActiveSurface.Generated) {
+            submitTelegraphicIntent(trimmed)
+            return
+        }
         runCatching {
-            val card = bridge.dispatchVoiceMutation(transcript, _state.value.ephemeralStack.lastOrNull()?.cardId)
-            pushOrReplaceCard(card, clearQuery = false, recordQuery = transcript)
+            val card = bridge.dispatchVoiceMutation(trimmed, _state.value.activeEphemeralCard?.cardId)
+            pushOrReplaceCard(card, clearQuery = false, recordQuery = trimmed, userPrompt = trimmed)
         }.onFailure { err ->
             _state.update { it.copy(lastErrorMessage = err.message) }
         }
@@ -1408,7 +1754,8 @@ class LiquidCoreStore(
                     card.copy(nodes = finalNodes)
                 }
             }
-            state.copy(ephemeralStack = updatedStack)
+            val updatedSurface = syncGeneratedSurface(state.activeSurface, updatedStack)
+            state.copy(ephemeralStack = updatedStack, activeSurface = updatedSurface)
         }
     }
 
@@ -1424,7 +1771,8 @@ class LiquidCoreStore(
                     }
                 )
             }
-            state.copy(ephemeralStack = updatedStack)
+            val updatedSurface = syncGeneratedSurface(state.activeSurface, updatedStack)
+            state.copy(ephemeralStack = updatedStack, activeSurface = updatedSurface)
         }
     }
 
@@ -1442,7 +1790,8 @@ class LiquidCoreStore(
                         }
                     )
                 }
-                state.copy(ephemeralStack = updatedStack)
+                val updatedSurface = syncGeneratedSurface(state.activeSurface, updatedStack)
+                state.copy(ephemeralStack = updatedStack, activeSurface = updatedSurface)
             }
         }
     }
@@ -1543,6 +1892,7 @@ class LiquidCoreStore(
                     pendingPermissions = nextPerms,
                     auditLog = nextAudit,
                     ephemeralStack = patchedStack,
+                    activeSurface = syncGeneratedSurface(state.activeSurface, patchedStack),
                     statusNotice = decision.label
                 )
             }
@@ -1647,13 +1997,33 @@ class LiquidCoreStore(
         return receipt
     }
 
-    private fun pushOrReplaceCard(card: EphemeralCard, clearQuery: Boolean, recordQuery: String? = null) {
+    private fun syncGeneratedSurface(
+        currentSurface: ActiveSurface,
+        updatedStack: List<EphemeralCard>
+    ): ActiveSurface {
+        if (currentSurface !is ActiveSurface.Generated) return currentSurface
+        val updatedCard = updatedStack.firstOrNull { it.cardId == currentSurface.card.cardId }
+            ?: return currentSurface
+        return ActiveSurface.Generated(updatedCard)
+    }
+
+    private fun pushOrReplaceCard(
+        card: EphemeralCard,
+        clearQuery: Boolean,
+        recordQuery: String? = null,
+        userPrompt: String? = null
+    ) {
         _state.update { current ->
-            val existingIndex = current.ephemeralStack.indexOfFirst { it.cardId == card.cardId }
-            val nextStack = if (existingIndex >= 0) {
-                current.ephemeralStack.toMutableList().apply { this[existingIndex] = card }
+            val targetSurface = ActiveSurface.Generated(card)
+            val sameGeneratedCard = current.activeSurface is ActiveSurface.Generated &&
+                current.activeSurface.card.cardId == card.cardId
+            val shouldPushHistory = current.activeSurface !is ActiveSurface.Empty &&
+                current.activeSurface != targetSurface &&
+                !sameGeneratedCard
+            val nextSurfaceHistory = if (shouldPushHistory) {
+                (current.surfaceHistory + current.activeSurface).takeLast(MAX_SURFACE_HISTORY)
             } else {
-                current.ephemeralStack + card
+                current.surfaceHistory
             }
             val nextHistory = if (recordQuery != null) {
                 val entry = CardHistoryEntry(
@@ -1676,9 +2046,14 @@ class LiquidCoreStore(
                 current.cardHistory
             }
             current.copy(
-                ephemeralStack = nextStack,
+                activeSurface = targetSurface,
+                surfaceHistory = nextSurfaceHistory,
+                ephemeralStack = listOf(card),
                 cardHistory = nextHistory,
+                lastUserPrompt = userPrompt ?: current.lastUserPrompt,
                 omniQueryText = if (clearQuery) "" else current.omniQueryText,
+                isLiveIntentLoading = false,
+                liveIntentStageLabel = null,
                 lastErrorMessage = null
             )
         }
@@ -1737,8 +2112,12 @@ class LiquidCoreStore(
             lower.contains("météo") || lower.contains("meteo") || lower.contains("pluie") || lower.contains("weather") -> "Météo en direct…"
             lower.contains("usd") || lower.contains("eur") || lower.contains("yen") || lower.contains("devise") || lower.contains("convertir") -> "Taux BCE en direct…"
             lower.startsWith("qui est") || lower.startsWith("c'est quoi") || lower.startsWith("explique") || lower.startsWith("qu'est-ce") -> "Recherche Wikipédia…"
-            else -> "Génération de la carte…"
+            else -> "Création de l'interface…"
         }
+    }
+
+    companion object {
+        const val MAX_SURFACE_HISTORY = 8
     }
 }
 
@@ -1862,6 +2241,15 @@ class LocalLiquidCoreBridge(
             val guided = lower.contains("choisir")
             val category = QelyaQuizEngine.detectCategoryFromQuery(trimmed)
             return buildQuizCard(cardId, guided = guided, category = category, shuffle = false)
+        }
+
+        // 3b. Direct P2P / Instant Payment commands (e.g., "envoyer 25€ à Camille", "payer 48€")
+        QelyaIntentRouter.parseDirectPaymentIntent(trimmed)?.let { payment ->
+            return createP2pTransferCard(
+                recipientName = payment.recipientName,
+                amountMinor = payment.amountMinor,
+                note = payment.note
+            )
         }
 
         // 4. Curated Knowledge Profiles (instant & deterministic)

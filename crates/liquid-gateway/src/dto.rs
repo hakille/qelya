@@ -309,6 +309,8 @@ pub struct IntentResponse {
     pub lcbp_size_bytes: usize,
     pub json_size_bytes: usize,
     pub wasm_telemetry: Option<WasmTelemetryDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub surface_directive: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -1274,4 +1276,6 @@ pub struct WsTelemetryEnvelope {
     pub wasm_telemetry: Option<WasmTelemetryDto>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stage_ms: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub surface_directive: Option<String>,
 }

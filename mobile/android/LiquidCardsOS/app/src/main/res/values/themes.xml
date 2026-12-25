@@ -10,5 +10,5 @@
         <item name="android:enforceNavigationBarContrast">false</item>
     </style>
 
-    <color name="qelya_oled_canvas">#0A0F1D</color>
+    <color name="qelya_oled_canvas">#060913</color>
 </resources>

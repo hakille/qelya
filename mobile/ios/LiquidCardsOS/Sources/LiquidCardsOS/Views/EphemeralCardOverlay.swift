@@ -1,8 +1,126 @@
 import SwiftUI
 
-// MARK: - Ephemeral Card Stack Overlay
+// MARK: - Full-Canvas Materialized Generative Surface (v0.6.0 Zero-Chrome)
 
-/// Floating Ephemeral Card Overlay (Qelya v0.5.0).
+/// Renders a materialized `.generated(EphemeralCard)` surface directly on the Qelya spatial canvas.
+/// Zero dimming modal scrim, zero redundant close chrome (handled by the whisper-quiet top bar),
+/// full 21 Atomic Pre-Verified Primitives (`0x01..=0x15`), and smooth swipe-left dissolve.
+public struct GeneratedSurfaceView: View {
+    @Bindable var store: LiquidCoreStore
+    public let card: EphemeralCard
+
+    @State private var dragOffsetX: CGFloat = 0
+
+    public init(store: LiquidCoreStore, card: EphemeralCard) {
+        self.store = store
+        self.card = card
+    }
+
+    public var body: some View {
+        let isPinned = store.isCardPinned(card.cardId)
+
+        ScrollView(.vertical, showsIndicators: false) {
+            VStack(alignment: .leading, spacing: LiquidTokens.Layout.sectionSpacing) {
+                // Refined Minimal Surface Header
+                HStack(alignment: .top, spacing: 12) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(spacing: 6) {
+                            Circle()
+                                .fill(LiquidTokens.Colors.accent(for: card.tone))
+                                .frame(width: 6, height: 6)
+                            if let prompt = store.lastUserPrompt, !prompt.isEmpty {
+                                Text("« \(prompt) »")
+                                    .font(LiquidTokens.Typography.caption)
+                                    .foregroundStyle(LiquidTokens.Colors.textSecondary.opacity(0.85))
+                                    .lineLimit(1)
+                            }
+                        }
+
+                        Text(card.title)
+                            .font(LiquidTokens.Typography.cardTitle)
+                            .foregroundStyle(LiquidTokens.Colors.textPrimary)
+
+                        Text(card.subtitle)
+                            .font(LiquidTokens.Typography.caption)
+                            .foregroundStyle(LiquidTokens.Colors.textSecondary)
+                    }
+
+                    Spacer(minLength: 8)
+
+                    Button {
+                        withAnimation(LiquidTokens.Motion.microTap) {
+                            store.togglePinCard(card.cardId)
+                        }
+                    } label: {
+                        Image(systemName: isPinned ? "pin.fill" : "pin")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(
+                                isPinned
+                                    ? LiquidTokens.Colors.accentAlert
+                                    : LiquidTokens.Colors.textSecondary.opacity(0.75)
+                            )
+                            .frame(width: 30, height: 30)
+                            .background(
+                                Circle().fill(
+                                    isPinned
+                                        ? LiquidTokens.Colors.accentAlert.opacity(0.16)
+                                        : LiquidTokens.Colors.cardElevated.opacity(0.85)
+                                )
+                            )
+                            .overlay(
+                                Circle().strokeBorder(
+                                    isPinned
+                                        ? LiquidTokens.Colors.accentAlert.opacity(0.55)
+                                        : LiquidTokens.Colors.cardBorder.opacity(0.8),
+                                    lineWidth: 1
+                                )
+                            )
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(isPinned ? "Retirer des favoris" : "Épingler cette surface")
+                }
+
+                // All 21 Atomic Pre-Verified Primitives
+                ForEach(card.nodes) { node in
+                    EphemeralPrimitiveNodeView(store: store, card: card, node: node)
+                }
+            }
+            .padding(LiquidTokens.Layout.cardPadding)
+            .padding(.bottom, 18)
+        }
+        .liquidCardSurface(
+            cornerRadius: LiquidTokens.Layout.cardCornerRadius,
+            borderColor: LiquidTokens.Colors.accent(for: card.tone).opacity(0.36)
+        )
+        .offset(x: dragOffsetX)
+        .opacity(max(0.3, 1.0 - Double(abs(min(0, dragOffsetX))) / 280.0))
+        .gesture(
+            DragGesture(minimumDistance: 22)
+                .onChanged { value in
+                    if value.translation.width < 0 && abs(value.translation.width) > abs(value.translation.height) {
+                        dragOffsetX = value.translation.width
+                    }
+                }
+                .onEnded { value in
+                    if value.translation.width < -110 || value.predictedEndTranslation.width < -180 {
+                        LiquidTokens.Haptics.light()
+                        withAnimation(LiquidTokens.Motion.ephemeralDissolve) {
+                            dragOffsetX = 0
+                            store.navigateBackSurface()
+                        }
+                    } else {
+                        withAnimation(LiquidTokens.Motion.ephemeralPresent) {
+                            dragOffsetX = 0
+                        }
+                    }
+                }
+        )
+    }
+}
+
+// MARK: - Ephemeral Card Stack Overlay (Backward-Compatible Wrapper)
+
+/// Floating Ephemeral Card Overlay.
 /// Dispatches all 21 Atomic Pre-Verified Primitives (`0x01..=0x15`) cleanly with zero developer jargon,
 /// swipe-left dissolve physics, 1-tap Pin/Favorite, and built-in French Voice Mutation (`QelyaSpeechDictationController`).
 public struct EphemeralCardOverlay: View {
@@ -26,7 +144,6 @@ public struct EphemeralCardOverlay: View {
                     }
 
                 VStack(spacing: 0) {
-                    // Clean Consumer Card Header
                     HStack(alignment: .center, spacing: 10) {
                         VStack(alignment: .leading, spacing: 2) {
                             HStack(spacing: 6) {
@@ -95,14 +212,12 @@ public struct EphemeralCardOverlay: View {
                     Divider()
                         .overlay(LiquidTokens.Colors.cardBorder)
 
-                    // All 21 Primitives List
                     ScrollView(.vertical, showsIndicators: false) {
                         VStack(alignment: .leading, spacing: LiquidTokens.Layout.sectionSpacing) {
                             ForEach(card.nodes) { node in
-                                renderPrimitive(node, in: card)
+                                EphemeralPrimitiveNodeView(store: store, card: card, node: node)
                             }
 
-                            // Direct Voice Mutation Bar (`QelyaSpeechDictationController` + Contextual French Chips)
                             voiceMutationStrip(for: card)
 
                             HStack(spacing: 5) {
@@ -241,11 +356,16 @@ public struct EphemeralCardOverlay: View {
             store.dismissTopEphemeralCard()
         }
     }
+}
 
-    // MARK: - Complete 21 Atomic Primitives Dispatcher (`0x01..=0x15`)
+// MARK: - Complete 21 Atomic Primitives Dispatcher (`0x01..=0x15`)
 
-    @ViewBuilder
-    private func renderPrimitive(_ node: PrimitiveNode, in card: EphemeralCard) -> some View {
+private struct EphemeralPrimitiveNodeView: View {
+    @Bindable var store: LiquidCoreStore
+    let card: EphemeralCard
+    let node: PrimitiveNode
+
+    var body: some View {
         switch node {
         case .headerStat(_, let data):
             HeaderStatPrimitiveView(data: data)
@@ -308,7 +428,7 @@ public struct EphemeralCardOverlay: View {
 
         case .alertBanner(_, let data):
             AlertBannerPrimitiveView(data: data) { intent in
-                Task { await store.submitTelegraphicIntent(intent) }
+                Task { await store.submitIntent(intent) }
             }
 
         case .progressSkeleton(_, let data):
@@ -320,7 +440,7 @@ public struct EphemeralCardOverlay: View {
                     ForEach(chips) { chip in
                         Button {
                             LiquidTokens.Haptics.light()
-                            Task { await store.submitTelegraphicIntent(chip.intentCommand) }
+                            Task { await store.submitIntent(chip.intentCommand) }
                         } label: {
                             Text(chip.label)
                                 .font(LiquidTokens.Typography.caption)

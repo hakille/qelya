@@ -11,6 +11,7 @@ interface EphemeralCardOverlayProps {
   streaming?: boolean;
   mutating?: boolean;
   embedded?: boolean;
+  surfaceMode?: boolean;
   isPinned?: boolean;
   handlers: PrimitiveActionHandlers;
   onResolvePermission?: PrimitiveActionHandlers['onResolvePermission'];
@@ -90,6 +91,29 @@ function getContextualAdjustmentPills(card: CardSchema): string[] {
   return ['Plafonne à 20 €', 'Ajoute 1 personne', 'Plutôt demain matin'];
 }
 
+function shouldShowMutationBar(card: CardSchema, streaming: boolean): boolean {
+  if (streaming) return false;
+  const isSelfContainedInteractive = card.nodes.some(
+    (n) =>
+      'WeatherWidget' in n ||
+      'KnowledgeCard' in n ||
+      'CalculatorCard' in n ||
+      'QuizCard' in n ||
+      'ProgressSkeleton' in n
+  );
+  if (isSelfContainedInteractive) return false;
+  return card.nodes.some(
+    (n) =>
+      'SplitAllocator' in n ||
+      'FilteredList' in n ||
+      'SubscriptionGuard' in n ||
+      'VerifiedPayTrigger' in n ||
+      'TimeSlotPicker' in n ||
+      'PriceComparator' in n ||
+      'OptionSelector' in n
+  );
+}
+
 export const EphemeralCardOverlay: React.FC<EphemeralCardOverlayProps> = ({
   card,
   tier,
@@ -97,6 +121,7 @@ export const EphemeralCardOverlay: React.FC<EphemeralCardOverlayProps> = ({
   streaming = false,
   mutating = false,
   embedded = false,
+  surfaceMode = false,
   isPinned = false,
   handlers,
   onResolvePermission,
@@ -126,6 +151,10 @@ export const EphemeralCardOverlay: React.FC<EphemeralCardOverlayProps> = ({
   const adjustmentPills = useMemo(() => getContextualAdjustmentPills(card), [card]);
   const originPill = useMemo(() => consumerOriginLabel(tier, streaming), [tier, streaming]);
   const cleanSubtitle = useMemo(() => sanitizeSubtitle(card.subtitle), [card.subtitle]);
+  const showMutationBar = useMemo(
+    () => (surfaceMode ? shouldShowMutationBar(card, streaming) : true),
+    [card, streaming, surfaceMode]
+  );
 
   const triggerDissolve = () => {
     setDissolving(true);
@@ -135,18 +164,20 @@ export const EphemeralCardOverlay: React.FC<EphemeralCardOverlayProps> = ({
   };
 
   const handleHeaderPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (surfaceMode) return;
     if ((e.target as HTMLElement).closest('button')) return;
     startXRef.current = e.clientX;
     setDragging(true);
   };
 
   const handleHeaderPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (startXRef.current === null) return;
+    if (surfaceMode || startXRef.current === null) return;
     const dx = e.clientX - startXRef.current;
     if (dx < 0) setDragX(dx);
   };
 
   const handleHeaderPointerUp = () => {
+    if (surfaceMode) return;
     if (dragX < -95) {
       triggerDissolve();
     } else {
@@ -209,29 +240,38 @@ export const EphemeralCardOverlay: React.FC<EphemeralCardOverlayProps> = ({
   };
 
   const tone = normalizeTone(card.tone);
+  const isInline = embedded || surfaceMode;
 
   return (
     <div
-      className={embedded ? 'ephemeral-embedded-stage' : 'ephemeral-backdrop'}
+      className={
+        surfaceMode
+          ? 'qelya-v6-generated-stage'
+          : embedded
+            ? 'ephemeral-embedded-stage'
+            : 'ephemeral-backdrop'
+      }
       id="ephemeral-stack-overlay"
-      role={embedded ? 'region' : 'dialog'}
+      role={isInline ? 'region' : 'dialog'}
       aria-label={card.title}
       onClick={(e) => {
-        if (!embedded && e.target === e.currentTarget) triggerDissolve();
+        if (!isInline && e.target === e.currentTarget) triggerDissolve();
       }}
     >
       <article
         id={`ephemeral-card-${card.card_id}`}
         className={`ephemeral-card ${embedded ? 'ephemeral-card--embedded' : ''} ${
-          dragging ? 'ephemeral-card--dragging' : ''
-        } ${dissolving ? 'ephemeral-card--dissolving' : ''}`}
+          surfaceMode ? 'ephemeral-card--surface' : ''
+        } ${dragging ? 'ephemeral-card--dragging' : ''} ${
+          dissolving ? 'ephemeral-card--dissolving' : ''
+        }`}
         style={
-          dragX < 0
+          !surfaceMode && dragX < 0
             ? { transform: `translate3d(${dragX}px, 0, 0)`, opacity: Math.max(0.35, 1 + dragX / 260) }
             : undefined
         }
       >
-        {/* Clean Consumer Header: Origin Badge + Pin + Share + Dissolve */}
+        {/* Clean Consumer Header */}
         <div
           className="ephemeral-handle-bar"
           onPointerDown={handleHeaderPointerDown}
@@ -247,7 +287,7 @@ export const EphemeralCardOverlay: React.FC<EphemeralCardOverlayProps> = ({
           </div>
 
           <div className="ephemeral-header-actions">
-            {onTogglePin && !streaming && (
+            {!surfaceMode && onTogglePin && !streaming && (
               <button
                 type="button"
                 id="btn-pin-ephemeral"
@@ -279,16 +319,18 @@ export const EphemeralCardOverlay: React.FC<EphemeralCardOverlayProps> = ({
               </button>
             )}
 
-            <button
-              type="button"
-              id="btn-dissolve-ephemeral"
-              className="ephemeral-dissolve-btn"
-              onClick={triggerDissolve}
-              aria-label="Fermer la carte"
-            >
-              <span>Fermer</span>
-              <X size={13} />
-            </button>
+            {!surfaceMode && (
+              <button
+                type="button"
+                id="btn-dissolve-ephemeral"
+                className="ephemeral-dissolve-btn"
+                onClick={triggerDissolve}
+                aria-label="Fermer la carte"
+              >
+                <span>Fermer</span>
+                <X size={13} />
+              </button>
+            )}
           </div>
         </div>
 
@@ -309,83 +351,85 @@ export const EphemeralCardOverlay: React.FC<EphemeralCardOverlayProps> = ({
           ))}
         </div>
 
-        {/* Sleek Bottom Voice & Direct Adjustment Bar */}
-        <div className="mutation-bar" aria-label="Ajuster cette carte">
-          <div
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              fontSize: 10.5,
-              color: 'var(--text-muted)',
-            }}
-          >
-            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontWeight: 500 }}>
-              <Sparkles size={11} color="#3B82F6" />
-              Ajuster cette carte
-            </span>
-            {mutating && <span style={{ color: 'var(--accent-action)', fontWeight: 500 }}>Mise à jour…</span>}
-            {streaming && !mutating && (
-              <span style={{ color: 'var(--accent-action)', fontWeight: 500 }}>Analyse en cours…</span>
-            )}
-          </div>
-
-          <div className="mutation-pills">
-            {adjustmentPills.map((cmd, idx) => (
-              <button
-                key={cmd}
-                type="button"
-                id={`btn-mutate-preset-${idx}`}
-                className="mutation-pill"
-                disabled={mutating}
-                onClick={() => void onMutateVoice(cmd)}
-              >
-                {cmd}
-              </button>
-            ))}
-          </div>
-
-          <button
-            type="button"
-            id="btn-voice-mutate-hold"
-            className={`voice-hold-btn ${listening ? 'voice-hold-btn--listening' : ''}`}
-            disabled={mutating}
-            onPointerDown={startVoiceHold}
-            onPointerUp={stopVoiceHold}
-            onPointerLeave={stopVoiceHold}
-            onPointerCancel={stopVoiceHold}
-          >
-            {listening ? (
-              <span
-                className="voice-waveform-bars"
-                aria-hidden="true"
-                style={{ display: 'inline-flex', alignItems: 'center', gap: 2.5, height: 14 }}
-              >
-                {[8, 14, 10, 14, 7].map((h, i) => (
-                  <span
-                    key={i}
-                    style={{
-                      width: 2.5,
-                      height: h,
-                      borderRadius: 999,
-                      background: '#3B82F6',
-                      display: 'inline-block',
-                    }}
-                  />
-                ))}
+        {/* Sleek Bottom Voice & Direct Adjustment Bar (contextual cards only in surfaceMode) */}
+        {showMutationBar && (
+          <div className="mutation-bar" aria-label="Ajuster cette carte">
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                fontSize: 10.5,
+                color: 'var(--text-muted)',
+              }}
+            >
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontWeight: 500 }}>
+                <Sparkles size={11} color="#3B82F6" />
+                Ajuster cette carte
               </span>
-            ) : (
-              <Mic size={13.5} />
-            )}
-            <span>
-              {listening
-                ? 'Écoute en cours… Relâchez pour appliquer'
-                : voiceTranscript
-                ? `Ajusté : « ${voiceTranscript} »`
-                : 'Ajuster à la voix'}
-            </span>
-          </button>
-        </div>
+              {mutating && <span style={{ color: 'var(--accent-action)', fontWeight: 500 }}>Mise à jour…</span>}
+              {streaming && !mutating && (
+                <span style={{ color: 'var(--accent-action)', fontWeight: 500 }}>Analyse en cours…</span>
+              )}
+            </div>
+
+            <div className="mutation-pills">
+              {adjustmentPills.map((cmd, idx) => (
+                <button
+                  key={cmd}
+                  type="button"
+                  id={`btn-mutate-preset-${idx}`}
+                  className="mutation-pill"
+                  disabled={mutating}
+                  onClick={() => void onMutateVoice(cmd)}
+                >
+                  {cmd}
+                </button>
+              ))}
+            </div>
+
+            <button
+              type="button"
+              id="btn-voice-mutate-hold"
+              className={`voice-hold-btn ${listening ? 'voice-hold-btn--listening' : ''}`}
+              disabled={mutating}
+              onPointerDown={startVoiceHold}
+              onPointerUp={stopVoiceHold}
+              onPointerLeave={stopVoiceHold}
+              onPointerCancel={stopVoiceHold}
+            >
+              {listening ? (
+                <span
+                  className="voice-waveform-bars"
+                  aria-hidden="true"
+                  style={{ display: 'inline-flex', alignItems: 'center', gap: 2.5, height: 14 }}
+                >
+                  {[8, 14, 10, 14, 7].map((h, i) => (
+                    <span
+                      key={i}
+                      style={{
+                        width: 2.5,
+                        height: h,
+                        borderRadius: 999,
+                        background: '#3B82F6',
+                        display: 'inline-block',
+                      }}
+                    />
+                  ))}
+                </span>
+              ) : (
+                <Mic size={13.5} />
+              )}
+              <span>
+                {listening
+                  ? 'Écoute en cours… Relâchez pour appliquer'
+                  : voiceTranscript
+                  ? `Ajusté : « ${voiceTranscript} »`
+                  : 'Ajuster à la voix'}
+              </span>
+            </button>
+          </div>
+        )}
       </article>
     </div>
   );

@@ -1834,12 +1834,53 @@ public enum LiquidCurrency {
     }
 }
 
+// MARK: - Pure Intent-First Active Surface Model (v0.6.0)
+
+/// Represents the single materialized surface on the Qelya Zero-Chrome spatial canvas.
+/// Launch always begins in `.empty` — surfaces materialize solely from user intent.
+public enum ActiveSurface: Equatable, Sendable {
+    case empty
+    case bank
+    case timeline
+    case projects
+    case nearby
+    case generated(EphemeralCard)
+
+    public var isEmpty: Bool {
+        if case .empty = self { return true }
+        return false
+    }
+
+    public var transitionKey: String {
+        switch self {
+        case .empty:
+            return "surface.empty"
+        case .bank:
+            return "surface.bank"
+        case .timeline:
+            return "surface.timeline"
+        case .projects:
+            return "surface.projects"
+        case .nearby:
+            return "surface.nearby"
+        case .generated(let card):
+            return "surface.generated.\(card.cardId)"
+        }
+    }
+}
+
 // MARK: - @Observable Reactive State Store
 
 @MainActor
 @Observable
 public final class LiquidCoreStore {
-    // Master Deck
+    // Pure Intent-First Zero-Chrome Canvas State (v0.6.0)
+    public var activeSurface: ActiveSurface = .empty
+    public var surfaceHistory: [ActiveSurface] = []
+    public var lastUserPrompt: String? = nil
+    public var isIntentLoading: Bool = false
+
+    // Domain Data Backing On-Demand Surfaces
     public var activeMasterCard: MasterCardKind = .vaultPay
     public var vaultState: VaultDeckState
     public var timelineState: LivingTimelineState
@@ -1848,7 +1889,7 @@ public final class LiquidCoreStore {
     public var transitNearby: [TransitNearbyItem]
     public var quickPayContacts: [QuickPayContact]
 
-    // Layer B — Ephemeral Stack
+    // Layer B — Ephemeral Stack (Synchronized with `.generated(EphemeralCard)`)
     public var ephemeralStack: [EphemeralCard] = []
 
     // Proactive Sentinel, Connected Apps, Autonomy & Auth
@@ -1869,7 +1910,7 @@ public final class LiquidCoreStore {
     public var focusSprintEndDate: Date? = nil
     public var focusSprintProjectTitle: String = "Voyage à Tokyo"
 
-    // Sheets & Overlays Presentation
+    // Contextual Sheets Presentation (Zero Forced Modals)
     public var showQuickPaySheet: Bool = false
     public var selectedReceiptTransaction: RecentTransaction? = nil
     public var showConnectedAppsSheet: Bool = false
@@ -1880,11 +1921,15 @@ public final class LiquidCoreStore {
     public var showOnboardingSheet: Bool = false
     public var showCardHistorySheet: Bool = false
 
-    // Persisted v0.5.0 Consumer State (History, Quiz Streak, Onboarding, Gateway)
+    // Persisted Consumer State (History, Quiz Streak, Onboarding, Gateway)
     public var cardHistory: [SavedCardRecord] = []
     public var quizStreak: Int = 0
     public var quizBestScore: Int = 0
-    public var hasCompletedOnboarding: Bool = false
+    public var onboardingCompleted: Bool = true
+    public var hasCompletedOnboarding: Bool {
+        get { onboardingCompleted }
+        set { onboardingCompleted = newValue }
+    }
     public var gatewayURLString: String = QelyaLocalStore.defaultGatewayURL
 
     // Omni-Input & Gateway Connectivity
@@ -1915,6 +1960,11 @@ public final class LiquidCoreStore {
         self.bridge = bridge
         self.signer = signer
         self.localStore = localStore
+        self.activeSurface = .empty
+        self.surfaceHistory = []
+        self.lastUserPrompt = nil
+        self.onboardingCompleted = true
+        self.showOnboardingSheet = false
         self.vaultState = LocalLiquidCoreBridge.defaultVaultState()
         self.timelineState = LocalLiquidCoreBridge.defaultTimelineState()
         self.executionProjects = LocalLiquidCoreBridge.defaultExecutionProjects()
@@ -1934,8 +1984,6 @@ public final class LiquidCoreStore {
         if let snapshot = localStore.loadSnapshot() {
             applyPersistedSnapshot(snapshot)
             self.hasHydratedPersistence = true
-        } else {
-            self.showOnboardingSheet = true
         }
 
         if let gatewayURL {
@@ -2027,17 +2075,97 @@ public final class LiquidCoreStore {
         }
     }
 
-    // MARK: - Intent, Vision & Voice Dispatch
+    // MARK: - Pure Intent-First Surface Navigation & Dispatch (v0.6.0)
 
-    public func submitTelegraphicIntent(_ rawQuery: String) async {
+    /// Dissolves all materialized surfaces cleanly back to the Pure Empty Void.
+    public func clearSurface() {
+        activeSurface = .empty
+        ephemeralStack.removeAll()
+        surfaceHistory.removeAll()
+        lastUserPrompt = nil
+        omniQueryText = ""
+        isIntentLoading = false
+        lastErrorMessage = nil
+    }
+
+    /// Pops the previous surface from history, or returns smoothly to `.empty` when history is empty.
+    public func navigateBackSurface() {
+        guard let previous = surfaceHistory.popLast() else {
+            clearSurface()
+            return
+        }
+        applyActiveSurface(previous, recordHistory: false, prompt: nil)
+    }
+
+    /// Transitions directly to a specific materialized surface, pushing any previous non-empty surface onto history.
+    public func openSurface(_ surface: ActiveSurface, prompt: String? = nil) {
+        if surface.isEmpty {
+            clearSurface()
+            return
+        }
+        applyActiveSurface(surface, recordHistory: true, prompt: prompt)
+    }
+
+    /// Primary natural-language French/English intent router for the Zero-Chrome Canvas.
+    public func submitIntent(_ rawQuery: String) async {
         let trimmed = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
 
+        let normalized = Self.normalizeIntentText(trimmed)
+
+        // 1. Dissolve / Empty Canvas Intents
+        if Self.matchesClearIntent(normalized) {
+            LiquidTokens.Haptics.light()
+            clearSurface()
+            return
+        }
+
+        // 2. Direct On-Demand Pillar Surfaces (Bank, Timeline, Projects, Nearby)
+        //    Skip if query is explicitly an arithmetic/FX/weather/quiz/knowledge/split/P2P payment command.
+        if !Self.prefersGeneratedSurface(raw: trimmed, normalized: normalized) {
+            if Self.matchesBankIntent(normalized) {
+                omniQueryText = ""
+                lastErrorMessage = nil
+                LiquidTokens.Haptics.light()
+                openSurface(.bank, prompt: trimmed)
+                return
+            }
+
+            if Self.matchesTimelineIntent(normalized) {
+                omniQueryText = ""
+                lastErrorMessage = nil
+                LiquidTokens.Haptics.light()
+                openSurface(.timeline, prompt: trimmed)
+                return
+            }
+
+            if Self.matchesProjectsIntent(normalized) {
+                omniQueryText = ""
+                lastErrorMessage = nil
+                LiquidTokens.Haptics.light()
+                openSurface(.projects, prompt: trimmed)
+                return
+            }
+
+            if Self.matchesNearbyIntent(normalized) {
+                omniQueryText = ""
+                lastErrorMessage = nil
+                LiquidTokens.Haptics.light()
+                openSurface(.nearby, prompt: trimmed)
+                return
+            }
+        }
+
+        // 3. Generative Ephemeral Surface (Weather, Calculator/FX/Loan/Tip, Knowledge/Wikipedia, Quiz, Payment, Split)
         let startedAt = ContinuousClock.now
+        isIntentLoading = true
+        lastUserPrompt = trimmed
+        defer { isIntentLoading = false }
+
         do {
             let card = try await bridge.dispatchTelegraphicIntent(
                 query: trimmed,
-                activeCardId: ephemeralStack.last?.cardId
+                activeCardId: activeGeneratedCardId
             )
             let elapsed = ContinuousClock.now - startedAt
             let ms = max(
@@ -2053,7 +2181,14 @@ public final class LiquidCoreStore {
         }
     }
 
+    /// Backward-compatible alias delegating directly to `submitIntent(_:)`.
+    public func submitTelegraphicIntent(_ rawQuery: String) async {
+        await submitIntent(rawQuery)
+    }
+
     public func triggerVisionCapture(ocrHint: String = "Sony WH-1000XM5 • 349,00 € • Magasin") async {
+        isIntentLoading = true
+        defer { isIntentLoading = false }
         do {
             let card = try await bridge.dispatchVisionCapture(ocrHint: ocrHint)
             self.lastDispatchLatencyMs = card.latencyMs
@@ -2066,14 +2201,30 @@ public final class LiquidCoreStore {
     }
 
     public func triggerVoiceMutation(transcript: String) async {
+        let trimmed = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+
+        let normalized = Self.normalizeIntentText(trimmed)
+        if Self.matchesClearIntent(normalized)
+            || (!Self.prefersGeneratedSurface(raw: trimmed, normalized: normalized)
+                && (Self.matchesBankIntent(normalized)
+                    || Self.matchesTimelineIntent(normalized)
+                    || Self.matchesProjectsIntent(normalized)
+                    || Self.matchesNearbyIntent(normalized))) {
+            await submitIntent(trimmed)
+            return
+        }
+
+        isIntentLoading = true
+        defer { isIntentLoading = false }
         do {
             let card = try await bridge.dispatchVoiceMutation(
-                transcript: transcript,
-                targetCardId: ephemeralStack.last?.cardId
+                transcript: trimmed,
+                targetCardId: activeGeneratedCardId
             )
             self.lastDispatchLatencyMs = card.latencyMs
             self.lastErrorMessage = nil
-            self.pushOrReplaceEphemeralCard(card, query: transcript)
+            self.pushOrReplaceEphemeralCard(card, query: trimmed)
         } catch {
             self.lastErrorMessage = error.localizedDescription
         }
@@ -2083,6 +2234,9 @@ public final class LiquidCoreStore {
         self.lastFrameSeq = frame.frameSeq
         if frame.opCode == .cardClose {
             ephemeralStack.removeAll { $0.cardId == frame.cardId }
+            if case .generated(let current) = activeSurface, current.cardId == frame.cardId {
+                navigateBackSurface()
+            }
             return
         }
         do {
@@ -2095,8 +2249,147 @@ public final class LiquidCoreStore {
     }
 
     public func dismissTopEphemeralCard() {
-        guard !ephemeralStack.isEmpty else { return }
-        ephemeralStack.removeLast()
+        if !ephemeralStack.isEmpty {
+            ephemeralStack.removeLast()
+        }
+        navigateBackSurface()
+    }
+
+    private var activeGeneratedCardId: UInt64? {
+        if case .generated(let card) = activeSurface {
+            return card.cardId
+        }
+        return ephemeralStack.last?.cardId
+    }
+
+    private func applyActiveSurface(_ next: ActiveSurface, recordHistory: Bool, prompt: String?) {
+        if recordHistory && !activeSurface.isEmpty && activeSurface != next {
+            surfaceHistory.append(activeSurface)
+            if surfaceHistory.count > 8 {
+                surfaceHistory.removeFirst(surfaceHistory.count - 8)
+            }
+        }
+
+        activeSurface = next
+        if let prompt {
+            lastUserPrompt = prompt
+        } else if next.isEmpty {
+            lastUserPrompt = nil
+        }
+
+        switch next {
+        case .empty:
+            ephemeralStack.removeAll()
+        case .bank:
+            activeMasterCard = .vaultPay
+            ephemeralStack.removeAll()
+        case .timeline:
+            activeMasterCard = .livingTimeline
+            ephemeralStack.removeAll()
+        case .projects:
+            activeMasterCard = .executionDeck
+            ephemeralStack.removeAll()
+        case .nearby:
+            activeMasterCard = .spatialRadar
+            ephemeralStack.removeAll()
+        case .generated(let card):
+            if let idx = ephemeralStack.firstIndex(where: { $0.cardId == card.cardId }) {
+                ephemeralStack[idx] = card
+            } else {
+                ephemeralStack = [card]
+            }
+        }
+    }
+
+    private func syncActiveGeneratedSurface(cardId: UInt64) {
+        guard let updated = ephemeralStack.first(where: { $0.cardId == cardId }) else { return }
+        if case .generated(let current) = activeSurface, current.cardId == cardId {
+            activeSurface = .generated(updated)
+        }
+    }
+
+    // MARK: - Natural Intent Classifiers (French + English)
+
+    private static func normalizeIntentText(_ raw: String) -> String {
+        raw.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "fr_FR"))
+            .replacingOccurrences(of: "’", with: "'")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func matchesAny(_ normalized: String, keywords: [String]) -> Bool {
+        keywords.contains { normalized.contains($0) }
+    }
+
+    private static func matchesClearIntent(_ normalized: String) -> Bool {
+        let exact: Set<String> = [
+            "efface", "effacer", "ferme", "fermer", "vide", "vider",
+            "accueil", "rien", "retour au calme", "clear", "close", "home", "reset"
+        ]
+        if exact.contains(normalized) { return true }
+        return matchesAny(normalized, keywords: [
+            "efface l'ecran", "effacer l'ecran", "vide l'ecran", "vider l'ecran",
+            "ferme tout", "fermer tout", "retour accueil", "retour au calme",
+            "nettoie l'ecran", "ecran vide"
+        ])
+    }
+
+    private static func prefersGeneratedSurface(raw: String, normalized: String) -> Bool {
+        if QelyaCalculatorEngine.evaluateArithmetic(raw) != nil || QelyaCalculatorEngine.parseFxQuery(raw) != nil {
+            return true
+        }
+        if matchesAny(normalized, keywords: [
+            "meteo", "weather", "pluie", "quel temps", "temps qu'il fait",
+            "quiz", "teste-moi", "teste moi", "question",
+            "pret", "tva", "pourboire", "calcul", "simul", "convertir", "devise",
+            "qui est", "c'est quoi", "explique", "savoir", "wikip", "encyclop", "histoire",
+            "partag", "addition", "split", "compar", "sony", "casque",
+            "rer", "ligne 14", "metro", "rentrer chez moi", "trajet",
+            "autoris", "permission", "spotify", "musique"
+        ]) {
+            return true
+        }
+        let hasAmount = QelyaCalculatorEngine.extractFirstNumber(from: raw) != nil
+        if hasAmount && (normalized.contains("envoyer") || normalized.contains("payer") || normalized.contains("virement") || normalized.contains("send") || normalized.contains("pay")) {
+            return true
+        }
+        return false
+    }
+
+    private static func matchesBankIntent(_ normalized: String) -> Bool {
+        if normalized.contains("carte locale") || normalized.contains("carte marais") || normalized.contains("sur la carte") {
+            return false
+        }
+        return matchesAny(normalized, keywords: [
+            "compte en banque", "mon compte", "ma banque", "banque",
+            "solde", "argent", "budget", "reste a vivre",
+            "ma carte", "carte bancaire", "carte virtuelle", "titane", " cb", "cb ",
+            "abonnements", "abonnement", "depenses", "finances", "portefeuille",
+            "bank", "balance", "credit card", "subscriptions", "wallet"
+        ]) || normalized == "cb" || normalized == "carte"
+    }
+
+    private static func matchesTimelineIntent(_ normalized: String) -> Bool {
+        return matchesAny(normalized, keywords: [
+            "agenda", "calendrier", "planning", "emploi du temps",
+            "rendez-vous", "rdv", "focus", "journee", "programme",
+            "mon temps", "timeline", "schedule", "calendar"
+        ])
+    }
+
+    private static func matchesProjectsIntent(_ normalized: String) -> Bool {
+        return matchesAny(normalized, keywords: [
+            "projets", "projet", "mes projets", "taches", "tache", "mes taches",
+            "todo", "to-do", "objectifs", "objectif", "roadmap", "lancement",
+            "projects", "tasks"
+        ])
+    }
+
+    private static func matchesNearbyIntent(_ normalized: String) -> Bool {
+        return matchesAny(normalized, keywords: [
+            "autour de moi", "autour", "a proximite", "proximite",
+            "lieux", "ou manger", "cafe", "restaurant", "quartier",
+            "carte locale", "carte marais", "nearby", "places", "coffee"
+        ])
     }
 
     // MARK: - Vault, QuickPay & Subscriptions
@@ -2277,6 +2570,7 @@ public final class LiquidCoreStore {
                 break
             }
         }
+        syncActiveGeneratedSurface(cardId: cardId)
     }
 
     public func selectTimeSlot(cardId: UInt64, nodeId: String, slotId: String) {
@@ -2288,6 +2582,7 @@ public final class LiquidCoreStore {
                 break
             }
         }
+        syncActiveGeneratedSurface(cardId: cardId)
     }
 
     public func updateSplitParticipant(cardId: UInt64, nodeId: String, participantId: String, newShareMinor: Int64) async {
@@ -2304,6 +2599,7 @@ public final class LiquidCoreStore {
                     break
                 }
             }
+            syncActiveGeneratedSurface(cardId: cardId)
         } catch {
             self.lastErrorMessage = error.localizedDescription
         }
@@ -2456,6 +2752,7 @@ public final class LiquidCoreStore {
 
         // Update any open PermissionGateCard node
         for cardIdx in ephemeralStack.indices {
+            var didMutateCard = false
             for nodeIdx in ephemeralStack[cardIdx].nodes.indices {
                 if case .permissionGateCard(let id, var gate) = ephemeralStack[cardIdx].nodes[nodeIdx],
                    gate.requestId == requestId {
@@ -2464,7 +2761,11 @@ public final class LiquidCoreStore {
                     resolvedCommand = resolvedCommand ?? gate.actionCommand
                     resolvedApp = gate.appName
                     resolvedTitle = gate.actionTitle
+                    didMutateCard = true
                 }
+            }
+            if didMutateCard {
+                syncActiveGeneratedSurface(cardId: ephemeralStack[cardIdx].cardId)
             }
         }
 
@@ -2776,8 +3077,8 @@ public final class LiquidCoreStore {
         cardHistory = snapshot.cardHistory
         quizStreak = snapshot.quizStreak
         quizBestScore = snapshot.quizBestScore
-        hasCompletedOnboarding = snapshot.hasCompletedOnboarding
-        showOnboardingSheet = !snapshot.hasCompletedOnboarding
+        onboardingCompleted = true
+        showOnboardingSheet = false
         if !snapshot.gatewayURLString.isEmpty {
             gatewayURLString = snapshot.gatewayURLString
         }
@@ -2823,11 +3124,14 @@ public final class LiquidCoreStore {
     }
 
     private func pushOrReplaceEphemeralCard(_ card: EphemeralCard, query: String? = nil) {
-        if let idx = ephemeralStack.firstIndex(where: { $0.cardId == card.cardId }) {
-            ephemeralStack[idx] = card
+        let isSameCard: Bool
+        if case .generated(let current) = activeSurface, current.cardId == card.cardId {
+            isSameCard = true
         } else {
-            ephemeralStack.append(card)
+            isSameCard = false
         }
+
+        applyActiveSurface(.generated(card), recordHistory: !isSameCard, prompt: query)
 
         if let query {
             let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -2954,10 +3258,10 @@ public actor LocalLiquidCoreBridge: LiquidCoreBridgeProtocol {
             )
         }
 
-        // 2. Interactive Calculator (`0x11`) — Safe Arithmetic, Live Frankfurter ECB FX, Loan & VAT
+        // 2. Interactive Calculator (`0x11`) — Safe Arithmetic, Live Frankfurter ECB FX, Tip, Loan & VAT
         let arithmeticResult = QelyaCalculatorEngine.evaluateArithmetic(query)
         let fxMatch = QelyaCalculatorEngine.parseFxQuery(query)
-        if arithmeticResult != nil || fxMatch != nil || lower.contains("prêt") || lower.contains("pret") || lower.contains("simul") || lower.contains("calcul") || lower.contains("tva") {
+        if arithmeticResult != nil || fxMatch != nil || lower.contains("prêt") || lower.contains("pret") || lower.contains("simul") || lower.contains("calcul") || lower.contains("tva") || lower.contains("pourboire") || lower.contains("tip") {
             let calcData: CalculatorCardData
             let subtitle: String
 
@@ -3008,6 +3312,26 @@ public actor LocalLiquidCoreBridge: LiquidCoreBridgeProtocol {
                     ]
                 )
                 subtitle = quote.isLive ? "Taux BCE en direct • \(quote.dateLabel)" : "Simulation de change instantanée"
+            } else if lower.contains("pourboire") || lower.contains("tip") {
+                let bill = QelyaCalculatorEngine.extractFirstNumber(from: query) ?? 86
+                let totalWithTip = bill * 1.10
+                calcData = CalculatorCardData(
+                    title: "Calculatrice de pourboire",
+                    expression: "\(Int(round(bill))) € + 10 % de pourboire",
+                    resultDisplay: QelyaCalculatorEngine.formatCurrencyAmount(totalWithTip, code: "EUR"),
+                    unit: "total",
+                    mode: "vat",
+                    formulaSteps: [
+                        "Addition de base : \(QelyaCalculatorEngine.formatCurrencyAmount(bill, code: "EUR"))",
+                        "Pourboire suggéré (10 %) : \(QelyaCalculatorEngine.formatCurrencyAmount(bill * 0.10, code: "EUR"))",
+                        "Ajustez le pourcentage avec les curseurs"
+                    ],
+                    sliders: [
+                        CalcSliderItem(id: "ht", label: "Addition", value: min(1000, max(10, bill)), min: 10, max: 1000, step: 2, unit: "€"),
+                        CalcSliderItem(id: "vat", label: "Pourboire", value: 10, min: 0, max: 25, step: 1, unit: "%")
+                    ]
+                )
+                subtitle = "Calcul interactif en temps réel"
             } else if lower.contains("tva") {
                 let initialHt = QelyaCalculatorEngine.extractFirstNumber(from: query) ?? 1200
                 calcData = CalculatorCardData(
@@ -3067,8 +3391,21 @@ public actor LocalLiquidCoreBridge: LiquidCoreBridgeProtocol {
             )
         }
 
+        // 2b. Direct P2P Payment / Transfer Intent with Amount (e.g. "envoyer 25€ à Camille", "payer 48€")
+        if let amountValue = QelyaCalculatorEngine.extractFirstNumber(from: query),
+           (lower.contains("envoyer") || lower.contains("payer") || lower.contains("virement") || lower.contains("send") || lower.contains("pay")) {
+            let minor = max(100, Int64(round(amountValue * 100.0)))
+            let knownNames = ["Camille", "Léo", "Inès", "Thomas", "Sarah", "Marc"]
+            let recipient = knownNames.first { lower.contains($0.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "fr_FR"))) } ?? "Camille"
+            return try await createP2pPaymentCard(
+                recipientName: recipient,
+                amountMinor: minor,
+                memo: query
+            )
+        }
+
         // 3. Interactive Quiz (`0x12`)
-        if lower.contains("quiz") || lower.contains("question") || lower.contains("choisir") || lower.contains("guide") {
+        if lower.contains("quiz") || lower.contains("teste-moi") || lower.contains("teste moi") || lower.contains("question") || lower.contains("choisir") || lower.contains("guide") {
             let isGuided = lower.contains("choisir") || lower.contains("guide")
             return EphemeralCard(
                 cardId: cardId,
@@ -3151,7 +3488,7 @@ public actor LocalLiquidCoreBridge: LiquidCoreBridgeProtocol {
         }
 
         // 4. Knowledge Card (`0x13`) + DataTable (`0x14`) — Live French Wikipedia with deterministic fallback
-        if lower.contains("tokyo") || lower.contains("savoir") || lower.contains("paris") || lower.contains("histoire") || lower.contains("encyclop") || lower.contains("wikip") || lower.contains("qui est") || lower.contains("vol") || lower.contains("tableau") {
+        if lower.contains("tokyo") || lower.contains("savoir") || lower.contains("paris") || lower.contains("histoire") || lower.contains("encyclop") || lower.contains("wikip") || lower.contains("qui est") || lower.contains("c'est quoi") || lower.contains("c’est quoi") || lower.contains("explique") || lower.contains("vol") || lower.contains("tableau") {
             let isVol = lower.contains("vol")
             let liveWiki: KnowledgeCardData? = isVol
                 ? nil

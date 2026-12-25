@@ -77,6 +77,7 @@ async fn handle_ws_connection(socket: WebSocket, state: Arc<AppState>) {
                 json_size_bytes: json_size,
                 wasm_telemetry: None,
                 stage_ms: None,
+                surface_directive: None,
             };
             if let Ok(text) = serde_json::to_string(&welcome) {
                 if sender.send(Message::Text(text.into())).await.is_err() {
@@ -831,6 +832,7 @@ where
                             json_size_bytes: Some(dto.json_size_bytes),
                             wasm_telemetry: dto.wasm_telemetry.clone(),
                             stage_ms: Some(frame.estimated_delay_ms),
+                            surface_directive: dto.surface_directive.clone(),
                         };
                         if let Ok(json) = serde_json::to_string(&env) {
                             if sender.send(Message::Text(json.into())).await.is_err() {
@@ -883,6 +885,7 @@ where
                     json_size_bytes: None,
                     wasm_telemetry: None,
                     stage_ms: Some(0),
+                    surface_directive: None,
                 };
                 if let Ok(json) = serde_json::to_string(&env) {
                     if sender.send(Message::Text(json.into())).await.is_err() {
@@ -949,6 +952,7 @@ where
                             json_size_bytes: json_size,
                             wasm_telemetry: dto.wasm_telemetry.clone(),
                             stage_ms: Some(frame.estimated_delay_ms),
+                            surface_directive: None,
                         };
                         if let Ok(json) = serde_json::to_string(&env) {
                             if sender.send(Message::Text(json.into())).await.is_err() {

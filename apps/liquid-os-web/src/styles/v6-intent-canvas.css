@@ -1,0 +1,1019 @@
+/* ============================================================================
+   Qelya Web OS v0.6.0 — Pure Intent-First Zero-Chrome Canvas
+   Apple VisionOS × Apple Wallet × Linear ultra-minimal spatial obsidian craft.
+   ============================================================================ */
+
+@property --v6-aurora-a {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: rgba(37, 99, 235, 0.17);
+}
+
+@property --v6-aurora-b {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: rgba(16, 185, 129, 0.1);
+}
+
+/* Full-Bleed Deep OLED Obsidian Canvas */
+.qelya-v6-shell {
+  position: relative;
+  width: 100vw;
+  height: 100dvh;
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+  background: linear-gradient(180deg, #060913 0%, #080d1a 48%, #0a0f1d 100%);
+  color: var(--text-primary);
+  overflow: hidden;
+  isolation: isolate;
+  --v6-aurora-a: rgba(37, 99, 235, 0.16);
+  --v6-aurora-b: rgba(16, 185, 129, 0.09);
+  transition:
+    --v6-aurora-a 640ms var(--ease-spring),
+    --v6-aurora-b 640ms var(--ease-spring);
+}
+
+/* Dynamic Surface-Reactive Ambient Aurora */
+.qelya-v6-shell[data-surface='empty'] {
+  --v6-aurora-a: rgba(37, 99, 235, 0.16);
+  --v6-aurora-b: rgba(16, 185, 129, 0.09);
+}
+
+.qelya-v6-shell[data-surface='bank'] {
+  --v6-aurora-a: rgba(16, 185, 129, 0.2);
+  --v6-aurora-b: rgba(6, 182, 212, 0.09);
+}
+
+.qelya-v6-shell[data-surface='timeline'] {
+  --v6-aurora-a: rgba(6, 182, 212, 0.2);
+  --v6-aurora-b: rgba(59, 130, 246, 0.1);
+}
+
+.qelya-v6-shell[data-surface='projects'] {
+  --v6-aurora-a: rgba(99, 102, 241, 0.2);
+  --v6-aurora-b: rgba(59, 130, 246, 0.1);
+}
+
+.qelya-v6-shell[data-surface='nearby'] {
+  --v6-aurora-a: rgba(245, 158, 11, 0.17);
+  --v6-aurora-b: rgba(16, 185, 129, 0.09);
+}
+
+.qelya-v6-shell[data-surface='generated-finance'] {
+  --v6-aurora-a: rgba(16, 185, 129, 0.19);
+  --v6-aurora-b: rgba(59, 130, 246, 0.09);
+}
+
+.qelya-v6-shell[data-surface='generated-alert'] {
+  --v6-aurora-a: rgba(245, 158, 11, 0.18);
+  --v6-aurora-b: rgba(59, 130, 246, 0.08);
+}
+
+.qelya-v6-shell[data-surface='generated-action'],
+.qelya-v6-shell[data-surface='generated-neutral'] {
+  --v6-aurora-a: rgba(56, 189, 248, 0.17);
+  --v6-aurora-b: rgba(59, 130, 246, 0.1);
+}
+
+.qelya-v6-shell::before {
+  content: '';
+  position: absolute;
+  inset: -14%;
+  z-index: -1;
+  pointer-events: none;
+  background:
+    radial-gradient(ellipse 52% 42% at 50% 18%, var(--v6-aurora-a) 0%, transparent 72%),
+    radial-gradient(ellipse 46% 36% at 50% 88%, var(--v6-aurora-b) 0%, transparent 76%);
+  filter: blur(28px);
+}
+
+/* ============================================================================
+   1. Ultra-Minimal Top Header (Generous Breathing Space, Zero Chrome at Rest)
+   ============================================================================ */
+
+.qelya-v6-header {
+  position: relative;
+  z-index: 20;
+  flex-shrink: 0;
+  width: 100%;
+  max-width: 960px;
+  margin: 0 auto;
+  padding: max(20px, env(safe-area-inset-top)) 28px 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 68px;
+}
+
+.qelya-v6-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 4px 6px 4px 2px;
+  border-radius: 12px;
+  transition: opacity var(--dur-fast) ease, transform var(--dur-fast) var(--ease-spring);
+}
+
+.qelya-v6-brand--interactive {
+  cursor: pointer;
+}
+
+.qelya-v6-brand--interactive:hover {
+  opacity: 0.88;
+}
+
+.qelya-v6-brand--interactive:active {
+  transform: scale(0.97);
+}
+
+.qelya-v6-brand-emblem {
+  width: 30px;
+  height: 30px;
+  border-radius: 10px;
+  background: linear-gradient(155deg, rgba(27, 37, 59, 0.72) 0%, rgba(12, 18, 34, 0.82) 100%);
+  border: 1px solid rgba(148, 163, 184, 0.16);
+  box-shadow:
+    0 4px 14px rgba(2, 6, 18, 0.4),
+    inset 0 1px 0 rgba(248, 250, 252, 0.08);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.qelya-v6-wordmark {
+  font-size: 16px;
+  font-weight: 600;
+  letter-spacing: -0.025em;
+  color: rgba(248, 250, 252, 0.94);
+  line-height: 1;
+}
+
+/* Right side is COMPLETELY EMPTY when idle; fades in quietly when surface active */
+.qelya-v6-header-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  animation: qelyaFadeInSoft 220ms var(--ease-spring);
+}
+
+@keyframes qelyaFadeInSoft {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.94);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.qelya-v6-ghost-btn {
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  background: rgba(15, 23, 42, 0.56);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border: 1px solid rgba(148, 163, 184, 0.16);
+  box-shadow:
+    0 4px 16px rgba(2, 6, 18, 0.34),
+    inset 0 1px 0 rgba(248, 250, 252, 0.07);
+  color: rgba(203, 213, 225, 0.78);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition:
+    color var(--dur-fast) ease,
+    background var(--dur-fast) ease,
+    border-color var(--dur-fast) ease,
+    transform var(--dur-fast) var(--ease-spring);
+}
+
+.qelya-v6-ghost-btn:hover {
+  color: var(--text-primary);
+  background: rgba(27, 37, 59, 0.82);
+  border-color: rgba(148, 163, 184, 0.32);
+}
+
+.qelya-v6-ghost-btn:active {
+  transform: scale(0.92);
+}
+
+/* ============================================================================
+   2. Center Spatial Canvas (Living Void & Materialized Surface Stage)
+   ============================================================================ */
+
+.qelya-v6-canvas {
+  position: relative;
+  z-index: 10;
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+
+/* --- 2A. Empty Resting Void + Qelya Living Presence Orb --- */
+
+.qelya-v6-void {
+  flex: 1;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 24px 24px 36px;
+  gap: 28px;
+  animation: qelyaVoidEnter 420ms var(--ease-spring);
+}
+
+@keyframes qelyaVoidEnter {
+  from {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.qelya-orb-stage {
+  position: relative;
+  width: 240px;
+  height: 240px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.qelya-orb-aura {
+  position: absolute;
+  border-radius: 50%;
+  pointer-events: none;
+  will-change: transform, opacity;
+}
+
+.qelya-orb-aura--outer {
+  width: 272px;
+  height: 272px;
+  background: radial-gradient(
+    circle,
+    rgba(37, 99, 235, 0.24) 0%,
+    rgba(56, 189, 248, 0.12) 42%,
+    rgba(16, 185, 129, 0.05) 64%,
+    transparent 76%
+  );
+  filter: blur(22px);
+  animation: qelyaOrbAuraBreathe 5.8s ease-in-out infinite;
+}
+
+.qelya-orb-aura--inner {
+  width: 178px;
+  height: 178px;
+  background: radial-gradient(
+    circle,
+    rgba(56, 189, 248, 0.26) 0%,
+    rgba(16, 185, 129, 0.16) 52%,
+    transparent 74%
+  );
+  filter: blur(14px);
+  animation: qelyaOrbAuraBreathe 4.4s ease-in-out infinite reverse;
+}
+
+.qelya-orb--listening .qelya-orb-aura--outer,
+.qelya-orb--busy .qelya-orb-aura--outer {
+  background: radial-gradient(
+    circle,
+    rgba(56, 189, 248, 0.36) 0%,
+    rgba(59, 130, 246, 0.22) 44%,
+    rgba(16, 185, 129, 0.14) 66%,
+    transparent 78%
+  );
+  animation: qelyaOrbAuraActive 1.9s ease-in-out infinite;
+}
+
+@keyframes qelyaOrbAuraBreathe {
+  0%,
+  100% {
+    transform: scale(0.95);
+    opacity: 0.72;
+  }
+  50% {
+    transform: scale(1.07);
+    opacity: 1;
+  }
+}
+
+@keyframes qelyaOrbAuraActive {
+  0%,
+  100% {
+    transform: scale(0.98);
+    opacity: 0.85;
+  }
+  50% {
+    transform: scale(1.16);
+    opacity: 1;
+  }
+}
+
+/* Reactive pulse ripples when voice listening or generating */
+.qelya-orb-ripples {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+}
+
+.qelya-orb-ripple {
+  position: absolute;
+  width: 132px;
+  height: 132px;
+  border-radius: 50%;
+  border: 1.25px solid rgba(125, 211, 252, 0.45);
+  box-shadow: 0 0 18px rgba(56, 189, 248, 0.2);
+  opacity: 0;
+  animation: qelyaOrbRippleOut 2.2s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+}
+
+.qelya-orb-ripple--2 {
+  animation-delay: 0.72s;
+  border-color: rgba(52, 211, 153, 0.4);
+}
+
+.qelya-orb-ripple--3 {
+  animation-delay: 1.44s;
+  border-color: rgba(96, 165, 250, 0.38);
+}
+
+@keyframes qelyaOrbRippleOut {
+  0% {
+    transform: scale(0.96);
+    opacity: 0.72;
+  }
+  100% {
+    transform: scale(1.86);
+    opacity: 0;
+  }
+}
+
+.qelya-orb-button {
+  position: relative;
+  width: 224px;
+  height: 224px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  background: transparent;
+  border: none;
+  padding: 0;
+  transition: transform 280ms var(--ease-spring);
+}
+
+.qelya-orb-button:hover {
+  transform: scale(1.035);
+}
+
+.qelya-orb-button:active {
+  transform: scale(0.965);
+}
+
+.qelya-orb-button:focus-visible {
+  outline: 2px solid rgba(56, 189, 248, 0.72);
+  outline-offset: 6px;
+}
+
+.qelya-orb-svg {
+  width: 224px;
+  height: 224px;
+  overflow: visible;
+  filter: drop-shadow(0 18px 42px rgba(2, 6, 18, 0.65));
+}
+
+.qelya-orb-core {
+  transform-origin: 120px 120px;
+  animation: qelyaOrbCoreBreathe 5.4s ease-in-out infinite;
+}
+
+.qelya-orb--listening .qelya-orb-core,
+.qelya-orb--busy .qelya-orb-core {
+  animation: qelyaOrbCorePulse 1.6s ease-in-out infinite;
+}
+
+@keyframes qelyaOrbCoreBreathe {
+  0%,
+  100% {
+    transform: scale(0.975);
+  }
+  50% {
+    transform: scale(1.028);
+  }
+}
+
+@keyframes qelyaOrbCorePulse {
+  0%,
+  100% {
+    transform: scale(0.985);
+  }
+  50% {
+    transform: scale(1.06);
+  }
+}
+
+/* Orbiting caustic filaments */
+.qelya-orb-orbit {
+  transform-origin: 120px 120px;
+}
+
+.qelya-orb-orbit--a {
+  animation: qelyaOrbitSpin 13s linear infinite;
+}
+
+.qelya-orb-orbit--b {
+  animation: qelyaOrbitSpinReverse 18s linear infinite;
+}
+
+.qelya-orb-orbit--c {
+  animation: qelyaOrbitSpin 24s linear infinite;
+}
+
+.qelya-orb--listening .qelya-orb-orbit--a,
+.qelya-orb--busy .qelya-orb-orbit--a {
+  animation-duration: 5.5s;
+}
+
+.qelya-orb--listening .qelya-orb-orbit--b,
+.qelya-orb--busy .qelya-orb-orbit--b {
+  animation-duration: 7.5s;
+}
+
+@keyframes qelyaOrbitSpin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes qelyaOrbitSpinReverse {
+  from {
+    transform: rotate(360deg);
+  }
+  to {
+    transform: rotate(0deg);
+  }
+}
+
+/* Internal caustic light plumes */
+.qelya-orb-caustic {
+  transform-origin: 120px 120px;
+}
+
+.qelya-orb-caustic--1 {
+  animation: qelyaCausticDriftA 8.5s ease-in-out infinite;
+}
+
+.qelya-orb-caustic--2 {
+  animation: qelyaCausticDriftB 9.8s ease-in-out infinite;
+}
+
+.qelya-orb-caustic--3 {
+  animation: qelyaCausticDriftC 7.6s ease-in-out infinite;
+}
+
+@keyframes qelyaCausticDriftA {
+  0%,
+  100% {
+    transform: translate(0px, 0px) scale(1);
+  }
+  50% {
+    transform: translate(12px, 10px) scale(1.08);
+  }
+}
+
+@keyframes qelyaCausticDriftB {
+  0%,
+  100% {
+    transform: translate(0px, 0px) scale(1);
+  }
+  50% {
+    transform: translate(-11px, -8px) scale(1.1);
+  }
+}
+
+@keyframes qelyaCausticDriftC {
+  0%,
+  100% {
+    transform: translate(0px, 0px) scale(0.96);
+  }
+  50% {
+    transform: translate(-8px, 12px) scale(1.06);
+  }
+}
+
+.qelya-orb-horizon {
+  transform-origin: 120px 120px;
+  animation: qelyaHorizonSway 6.2s ease-in-out infinite;
+}
+
+.qelya-orb-horizon--alt {
+  animation: qelyaHorizonSway 7.4s ease-in-out infinite reverse;
+}
+
+@keyframes qelyaHorizonSway {
+  0%,
+  100% {
+    transform: translateY(-2px) rotate(-2deg);
+  }
+  50% {
+    transform: translateY(3px) rotate(2.5deg);
+  }
+}
+
+/* Restrained French Whisper Line Below Orb */
+.qelya-v6-whisper {
+  max-width: 420px;
+  text-align: center;
+  font-size: 15px;
+  font-weight: 450;
+  letter-spacing: -0.012em;
+  line-height: 1.5;
+  color: rgba(148, 163, 184, 0.78);
+  transition: color 240ms ease, opacity 240ms ease;
+}
+
+.qelya-v6-whisper--active {
+  color: rgba(224, 242, 254, 0.94);
+}
+
+/* --- 2B. Materialized Surface Viewport (Centered max-width: 780px) --- */
+
+.qelya-v6-surface-stage {
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  max-width: 780px;
+  margin: 0 auto;
+  padding: 2px 24px 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  overflow: hidden;
+  animation: qelyaSurfaceMaterialize 340ms var(--ease-spring);
+  transition:
+    opacity 200ms ease,
+    transform 220ms var(--ease-spring);
+}
+
+.qelya-v6-surface-stage--dissolving {
+  opacity: 0;
+  transform: translateY(12px) scale(0.975);
+}
+
+@keyframes qelyaSurfaceMaterialize {
+  from {
+    opacity: 0;
+    transform: translateY(18px) scale(0.972);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+/* Subtle Muted User Intent Echo Pill */
+.qelya-v6-prompt-echo-row {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 8px;
+}
+
+.qelya-v6-prompt-echo {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  padding: 4px 13px;
+  border-radius: var(--radius-pill);
+  background: rgba(15, 23, 42, 0.52);
+  border: 1px solid rgba(148, 163, 184, 0.12);
+  color: rgba(148, 163, 184, 0.82);
+  font-size: 12px;
+  font-weight: 500;
+  letter-spacing: -0.005em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Scrollable Container with Smooth Bottom Edge Fade */
+.qelya-v6-surface-scroll-frame {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    #000 0%,
+    #000 calc(100% - 26px),
+    transparent 100%
+  );
+  mask-image: linear-gradient(
+    to bottom,
+    #000 0%,
+    #000 calc(100% - 26px),
+    transparent 100%
+  );
+}
+
+/* Make Domain Master Cards & Generated Surface Cards Breathe Elegantly Inside Stage */
+.qelya-v6-surface-scroll-frame .master-card {
+  flex: 1;
+  min-height: 0;
+  background: linear-gradient(180deg, rgba(22, 31, 51, 0.86) 0%, rgba(16, 23, 39, 0.92) 22%, rgba(13, 19, 34, 0.95) 100%);
+  backdrop-filter: blur(22px);
+  -webkit-backdrop-filter: blur(22px);
+  border: 1px solid rgba(148, 163, 184, 0.16);
+  border-radius: 26px;
+  box-shadow:
+    0 24px 64px rgba(2, 6, 18, 0.56),
+    inset 0 1px 0 rgba(248, 250, 252, 0.08);
+}
+
+.qelya-v6-surface-scroll-frame .master-card-scroll {
+  padding: 22px 22px 42px;
+}
+
+.qelya-v6-generated-stage {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.ephemeral-card--surface {
+  flex: 1;
+  min-height: 0;
+  max-height: 100%;
+  background: linear-gradient(180deg, rgba(22, 31, 51, 0.88) 0%, rgba(16, 23, 39, 0.94) 22%, rgba(13, 19, 34, 0.96) 100%);
+  backdrop-filter: blur(22px);
+  -webkit-backdrop-filter: blur(22px);
+  border: 1px solid rgba(148, 163, 184, 0.16);
+  border-radius: 26px;
+  box-shadow:
+    0 24px 64px rgba(2, 6, 18, 0.56),
+    inset 0 1px 0 rgba(248, 250, 252, 0.08);
+  animation: none;
+}
+
+.ephemeral-card--surface .ephemeral-handle-bar {
+  padding: 13px 18px 10px;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.1);
+}
+
+.ephemeral-card--surface .ephemeral-header {
+  padding: 12px 20px 4px;
+}
+
+.ephemeral-card--surface .ephemeral-title {
+  font-size: 20px;
+}
+
+.ephemeral-card--surface .ephemeral-body {
+  padding: 12px 20px 42px;
+}
+
+/* ============================================================================
+   3. Bottom Floating Glass Input Capsule (ZERO Chips, Generous Breathing Space)
+   ============================================================================ */
+
+.qelya-v6-dock {
+  position: relative;
+  z-index: 30;
+  flex-shrink: 0;
+  width: 100%;
+  padding: 14px 24px max(24px, calc(16px + env(safe-area-inset-bottom)));
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+}
+
+.qelya-v6-capsule-form {
+  width: 100%;
+  max-width: 640px;
+}
+
+.qelya-v6-capsule {
+  width: 100%;
+  height: 56px;
+  padding: 0 8px 0 9px;
+  border-radius: 999px;
+  background: rgba(15, 22, 38, 0.8);
+  backdrop-filter: blur(26px) saturate(140%);
+  -webkit-backdrop-filter: blur(26px) saturate(140%);
+  border: 1px solid rgba(148, 163, 184, 0.18);
+  box-shadow:
+    0 18px 46px rgba(2, 6, 18, 0.62),
+    0 2px 10px rgba(2, 6, 18, 0.32),
+    inset 0 1px 0 rgba(248, 250, 252, 0.09);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  transition:
+    border-color 200ms ease,
+    background 200ms ease,
+    box-shadow 220ms ease;
+}
+
+.qelya-v6-capsule:focus-within {
+  background: rgba(20, 29, 49, 0.9);
+  border-color: rgba(59, 130, 246, 0.56);
+  box-shadow:
+    0 0 0 3px rgba(59, 130, 246, 0.14),
+    0 22px 52px rgba(2, 6, 18, 0.7),
+    inset 0 1px 0 rgba(248, 250, 252, 0.11);
+}
+
+.qelya-v6-capsule--listening {
+  background: rgba(20, 30, 52, 0.92);
+  border-color: rgba(56, 189, 248, 0.62);
+  box-shadow:
+    0 0 0 3px rgba(56, 189, 248, 0.16),
+    0 20px 48px rgba(2, 6, 18, 0.68),
+    inset 0 1px 0 rgba(248, 250, 252, 0.12);
+}
+
+/* Left: Subtle L'Œil Camera Button */
+.qelya-v6-eye-btn {
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  background: rgba(25, 36, 58, 0.66);
+  border: 1px solid rgba(148, 163, 184, 0.15);
+  color: rgba(148, 163, 184, 0.88);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  transition:
+    color var(--dur-fast) ease,
+    background var(--dur-fast) ease,
+    border-color var(--dur-fast) ease,
+    transform var(--dur-fast) var(--ease-spring);
+}
+
+.qelya-v6-eye-btn:hover:not(:disabled) {
+  color: #7dd3fc;
+  background: rgba(59, 130, 246, 0.18);
+  border-color: rgba(59, 130, 246, 0.38);
+}
+
+.qelya-v6-eye-btn:active:not(:disabled) {
+  transform: scale(0.92);
+}
+
+/* Center: Clean Non-Truncating Input */
+.qelya-v6-input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  font-size: 15px;
+  font-weight: 450;
+  letter-spacing: -0.01em;
+  color: var(--text-primary);
+  background: transparent;
+}
+
+.qelya-v6-input::placeholder {
+  color: rgba(148, 163, 184, 0.62);
+}
+
+/* Right: Mic + Send Capsule Controls */
+.qelya-v6-capsule-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.qelya-v6-mic-btn {
+  width: 38px;
+  height: 38px;
+  border-radius: 50%;
+  background: rgba(25, 36, 58, 0.62);
+  border: 1px solid rgba(148, 163, 184, 0.14);
+  color: rgba(203, 213, 225, 0.84);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  transition:
+    color var(--dur-fast) ease,
+    background var(--dur-fast) ease,
+    border-color var(--dur-fast) ease,
+    transform var(--dur-fast) var(--ease-spring);
+}
+
+.qelya-v6-mic-btn:hover:not(:disabled) {
+  color: var(--text-primary);
+  background: rgba(59, 130, 246, 0.18);
+  border-color: rgba(59, 130, 246, 0.36);
+}
+
+.qelya-v6-mic-btn--listening {
+  background: linear-gradient(135deg, #2563eb 0%, #38bdf8 100%);
+  border-color: rgba(125, 211, 252, 0.72);
+  color: #f8fafc;
+  animation: omniVoiceHalo 1.45s var(--ease-spring) infinite;
+}
+
+.qelya-v6-send-btn {
+  width: 38px;
+  height: 38px;
+  border-radius: 50%;
+  background: rgba(30, 41, 59, 0.56);
+  border: 1px solid rgba(148, 163, 184, 0.12);
+  color: rgba(100, 116, 139, 0.7);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  transition:
+    background 180ms ease,
+    border-color 180ms ease,
+    color 180ms ease,
+    transform var(--dur-fast) var(--ease-spring),
+    box-shadow 180ms ease;
+}
+
+.qelya-v6-send-btn--ready:not(:disabled) {
+  background: linear-gradient(135deg, #3b82f6 0%, #10b981 100%);
+  border-color: rgba(125, 211, 252, 0.35);
+  color: #f8fafc;
+  box-shadow: 0 4px 16px rgba(16, 185, 129, 0.28);
+}
+
+.qelya-v6-send-btn--ready:hover:not(:disabled) {
+  filter: brightness(1.08);
+  transform: translateY(-0.5px);
+}
+
+.qelya-v6-send-btn:active:not(:disabled) {
+  transform: scale(0.92);
+}
+
+.qelya-v6-send-btn:disabled {
+  cursor: default;
+}
+
+/* Centered Modal & Sheet Alignment Inside Full-Bleed Canvas */
+.qelya-v6-shell .vision-overlay {
+  align-items: center;
+}
+
+.qelya-v6-shell .vision-overlay > * {
+  width: min(560px, 100%);
+}
+
+.qelya-v6-shell .sheet-backdrop {
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+}
+
+.qelya-v6-shell .liquid-sheet {
+  max-width: 520px;
+  max-height: calc(100dvh - 40px);
+}
+
+/* Floating Confirmation Toast Above Capsule */
+.qelya-v6-toast {
+  position: fixed;
+  left: 50%;
+  bottom: 98px;
+  transform: translateX(-50%);
+  z-index: 60;
+  padding: 8px 16px;
+  border-radius: var(--radius-pill);
+  background: rgba(15, 23, 42, 0.92);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  box-shadow: 0 12px 32px rgba(2, 6, 18, 0.58);
+  color: var(--text-primary);
+  font-size: 12.5px;
+  font-weight: 550;
+  pointer-events: none;
+  white-space: nowrap;
+  max-width: calc(100vw - 32px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  animation: qelyaFadeInSoft 200ms var(--ease-spring);
+}
+
+/* ============================================================================
+   4. Responsive Polish (Mobile <= 640px)
+   ============================================================================ */
+
+@media (max-width: 640px) {
+  .qelya-v6-header {
+    padding: max(14px, env(safe-area-inset-top)) 16px 8px;
+    min-height: 58px;
+  }
+
+  .qelya-v6-surface-stage {
+    padding: 0 12px;
+    gap: 8px;
+  }
+
+  .qelya-v6-surface-scroll-frame .master-card {
+    border-radius: 22px;
+  }
+
+  .qelya-v6-surface-scroll-frame .master-card-scroll {
+    padding: 16px 14px 36px;
+  }
+
+  .ephemeral-card--surface {
+    border-radius: 22px;
+  }
+
+  .ephemeral-card--surface .ephemeral-header {
+    padding: 10px 15px 4px;
+  }
+
+  .ephemeral-card--surface .ephemeral-body {
+    padding: 10px 15px 36px;
+  }
+
+  .qelya-orb-stage {
+    width: 204px;
+    height: 204px;
+  }
+
+  .qelya-orb-button,
+  .qelya-orb-svg {
+    width: 192px;
+    height: 192px;
+  }
+
+  .qelya-orb-aura--outer {
+    width: 230px;
+    height: 230px;
+  }
+
+  .qelya-v6-whisper {
+    font-size: 14px;
+    max-width: 300px;
+  }
+
+  .qelya-v6-dock {
+    padding: 10px 14px max(16px, calc(12px + env(safe-area-inset-bottom)));
+  }
+
+  .qelya-v6-capsule {
+    height: 52px;
+    padding: 0 7px 0 8px;
+    gap: 8px;
+  }
+
+  .qelya-v6-eye-btn {
+    width: 36px;
+    height: 36px;
+  }
+
+  .qelya-v6-mic-btn,
+  .qelya-v6-send-btn {
+    width: 35px;
+    height: 35px;
+  }
+
+  .qelya-v6-input {
+    font-size: 14.5px;
+  }
+
+  .qelya-v6-shell .sheet-backdrop {
+    align-items: flex-end;
+    padding: 0;
+  }
+
+  .qelya-v6-toast {
+    bottom: 84px;
+  }
+}

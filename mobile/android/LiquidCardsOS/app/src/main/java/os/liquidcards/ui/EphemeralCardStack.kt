@@ -100,19 +100,19 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
- * Floating Ephemeral Card Stack rendering all 21 Atomic Primitives (`0x01..=0x15`).
+ * Full-canvas Materialized Generated Surface for Qelya v0.6.0 (`ActiveSurface.Generated(card)`).
  *
- * - Zero developer jargon — pure authentic French consumer copy.
- * - Direct Voice Mutation via Android [SpeechRecognizer] + contextual French chips.
- * - Smooth spring swipe-left gesture to dissolve back into the Master Deck.
+ * Renders all 21 Atomic Primitives (`0x01..=0x15`) directly inside the generous center canvas
+ * (Weather live, Wikipedia FR Knowledge live, Calculator & FX live, Interactive Quiz,
+ * Biometric Payment, Split Bill, etc.) with smooth bottom edge fade, native Android Share,
+ * and direct French voice mutation — zero cramped popup scrim and zero redundant close chrome
+ * (dissolution is handled by the serene top bar `✕` / `←` controls or swipe-left).
  */
 @Composable
-fun EphemeralCardStack(
-    card: EphemeralCard?,
-    isPinned: Boolean = false,
+fun MaterializedGeneratedSurface(
+    card: EphemeralCard,
     quizBestScore: Int = 0,
     onDismiss: () -> Unit,
-    onTogglePin: ((EphemeralCard) -> Unit)? = null,
     exportShareBody: ((EphemeralCard) -> String)? = null,
     onSelectQuizCategory: ((QuizCategory) -> Unit)? = null,
     onQuizCompleted: ((score: Int, total: Int, bestStreakInRun: Int) -> Unit)? = null,
@@ -127,8 +127,6 @@ fun EphemeralCardStack(
     onActionIntent: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    if (card == null) return
-
     val context = LocalContext.current
     var isListeningSpeech by remember(card.cardId) { mutableStateOf(false) }
     var speechHint by remember(card.cardId) { mutableStateOf<String?>(null) }
@@ -153,7 +151,7 @@ fun EphemeralCardStack(
             return
         }
         isListeningSpeech = true
-        speechHint = "Parlez pour ajuster cette carte…"
+        speechHint = "Parlez pour ajuster cette vue…"
         sr.setRecognitionListener(object : RecognitionListener {
             override fun onReadyForSpeech(params: Bundle?) = Unit
             override fun onBeginningOfSpeech() = Unit
@@ -199,343 +197,334 @@ fun EphemeralCardStack(
     val animatedOffsetX by animateFloatAsState(
         targetValue = dragOffsetX,
         animationSpec = LiquidTokens.Motion.ephemeralPresentSpec(),
-        label = "ephemeralSwipeX"
+        label = "surfaceSwipeX"
     )
-    val cardAlpha = max(0.25f, 1f - abs(min(0f, animatedOffsetX)) / 520f)
+    val cardAlpha = max(0.32f, 1f - abs(min(0f, animatedOffsetX)) / 520f)
     val accentColor = LiquidTokens.Colors.accentFor(card.tone)
     val cardShape = RoundedCornerShape(LiquidTokens.Layout.CardCornerRadius)
 
-    Box(
+    Column(
         modifier = modifier
             .fillMaxSize()
-            .background(LiquidTokens.Colors.OverlayScrim)
-            .clickable(onClick = onDismiss)
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 84.dp)
-                .offset { IntOffset(animatedOffsetX.roundToInt(), 0) }
-                .alpha(cardAlpha)
-                .clip(cardShape)
-                .background(LiquidTokens.Colors.CardSurface)
-                .border(1.dp, accentColor.copy(alpha = 0.45f), cardShape)
-                .clickable(enabled = false) {}
-                .pointerInput(card.cardId) {
-                    detectHorizontalDragGestures(
-                        onDragEnd = {
-                            if (dragOffsetX < -180f) {
-                                dragOffsetX = 0f
-                                onDismiss()
-                            } else {
-                                dragOffsetX = 0f
-                            }
-                        },
-                        onDragCancel = { dragOffsetX = 0f },
-                        onHorizontalDrag = { _, dragAmount ->
-                            val next = dragOffsetX + dragAmount
-                            if (next <= 0f) {
-                                dragOffsetX = next
-                            }
+            .offset { IntOffset(animatedOffsetX.roundToInt(), 0) }
+            .alpha(cardAlpha)
+            .clip(cardShape)
+            .background(LiquidTokens.Colors.CardSurface.copy(alpha = 0.94f))
+            .border(1.dp, accentColor.copy(alpha = 0.36f), cardShape)
+            .pointerInput(card.cardId) {
+                detectHorizontalDragGestures(
+                    onDragEnd = {
+                        if (dragOffsetX < -180f) {
+                            dragOffsetX = 0f
+                            onDismiss()
+                        } else {
+                            dragOffsetX = 0f
                         }
+                    },
+                    onDragCancel = { dragOffsetX = 0f },
+                    onHorizontalDrag = { _, dragAmount ->
+                        val next = dragOffsetX + dragAmount
+                        if (next <= 0f) {
+                            dragOffsetX = next
+                        }
+                    }
+                )
+            }
+    ) {
+        // Refined Surface Header (Source eyebrow + Title + Share + Voice adjust)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 18.dp, vertical = 16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(accentColor)
+                    )
+                    Text(
+                        text = card.sourceLabel.uppercase(),
+                        style = LiquidTokens.TypographyTokens.Eyebrow,
+                        color = LiquidTokens.Colors.TextSecondary
                     )
                 }
-        ) {
-            // Card Header
+                Text(
+                    text = card.title,
+                    style = LiquidTokens.TypographyTokens.CardTitle,
+                    color = LiquidTokens.Colors.TextPrimary
+                )
+                if (card.subtitle.isNotBlank()) {
+                    Text(
+                        text = card.subtitle,
+                        style = LiquidTokens.TypographyTokens.Caption,
+                        color = LiquidTokens.Colors.TextSecondary
+                    )
+                }
+            }
+
+            // Native Android Share Button
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(CircleShape)
+                    .background(LiquidTokens.Colors.CardSurfaceElevated.copy(alpha = 0.85f))
+                    .border(1.dp, LiquidTokens.Colors.CardBorder, CircleShape)
+                    .clickable {
+                        shareQelyaText(
+                            context = context,
+                            title = card.title,
+                            body = exportShareBody?.invoke(card) ?: card.subtitle.ifBlank { card.sourceLabel }
+                        )
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Share,
+                    contentDescription = "Partager",
+                    tint = LiquidTokens.Colors.TextPrimary,
+                    modifier = Modifier.size(15.dp)
+                )
+            }
+
+            // Direct Voice Mutation Trigger
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(CircleShape)
+                    .background(
+                        if (isListeningSpeech) LiquidTokens.Colors.OrbCyan
+                        else LiquidTokens.Colors.CardSurfaceElevated.copy(alpha = 0.85f)
+                    )
+                    .border(
+                        1.dp,
+                        if (isListeningSpeech) LiquidTokens.Colors.OrbCyan else LiquidTokens.Colors.CardBorder,
+                        CircleShape
+                    )
+                    .clickable {
+                        if (isListeningSpeech) {
+                            runCatching { speechRecognizer?.stopListening() }
+                            isListeningSpeech = false
+                            speechHint = null
+                        } else {
+                            startDirectVoiceMutation()
+                        }
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = if (isListeningSpeech) Icons.Filled.GraphicEq else Icons.Filled.Mic,
+                    contentDescription = "Ajuster à la voix",
+                    tint = if (isListeningSpeech) LiquidTokens.Colors.CanvasBackgroundDeep else LiquidTokens.Colors.OrbCyan,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+        }
+
+        // Live Speech Feedback or Contextual French Adjustment Chips (only if card provides them)
+        if (speechHint != null) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 18.dp, vertical = 15.dp),
+                    .padding(horizontal = 18.dp)
+                    .padding(bottom = 10.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(LiquidTokens.Colors.OrbCyan.copy(alpha = 0.14f))
+                    .border(1.dp, LiquidTokens.Colors.OrbCyan.copy(alpha = 0.65f), RoundedCornerShape(10.dp))
+                    .padding(horizontal = 12.dp, vertical = 7.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(7.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Column(modifier = Modifier.weight(1f)) {
+                Icon(
+                    Icons.Filled.GraphicEq,
+                    contentDescription = null,
+                    tint = LiquidTokens.Colors.OrbCyan,
+                    modifier = Modifier.size(15.dp)
+                )
+                Text(
+                    speechHint ?: "",
+                    style = LiquidTokens.TypographyTokens.Caption,
+                    color = LiquidTokens.Colors.TextPrimary
+                )
+            }
+        } else if (card.suggestedVoiceMutations.isNotEmpty()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 18.dp)
+                    .padding(bottom = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                card.suggestedVoiceMutations.forEach { chip ->
                     Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(7.dp)
-                                .clip(CircleShape)
-                                .background(accentColor)
-                        )
-                        Text(
-                            text = card.sourceLabel.uppercase(),
-                            style = LiquidTokens.TypographyTokens.Eyebrow,
-                            color = LiquidTokens.Colors.TextSecondary
-                        )
-                    }
-                    Text(
-                        text = card.title,
-                        style = LiquidTokens.TypographyTokens.CardTitle,
-                        color = LiquidTokens.Colors.TextPrimary
-                    )
-                    if (card.subtitle.isNotBlank()) {
-                        Text(
-                            text = card.subtitle,
-                            style = LiquidTokens.TypographyTokens.Caption,
-                            color = LiquidTokens.Colors.TextSecondary
-                        )
-                    }
-                }
-
-                // Pin / Favorite Toggle
-                if (onTogglePin != null) {
-                    Box(
                         modifier = Modifier
-                            .size(32.dp)
                             .clip(CircleShape)
-                            .background(
-                                if (isPinned) LiquidTokens.Colors.PillarArgent.copy(alpha = 0.18f)
-                                else LiquidTokens.Colors.CardSurfaceElevated
-                            )
-                            .border(
-                                1.dp,
-                                if (isPinned) LiquidTokens.Colors.PillarArgent else LiquidTokens.Colors.CardBorder,
-                                CircleShape
-                            )
-                            .clickable { onTogglePin(card) },
-                        contentAlignment = Alignment.Center
+                            .background(LiquidTokens.Colors.CardSurfaceElevated.copy(alpha = 0.85f))
+                            .border(1.dp, LiquidTokens.Colors.CardBorder, CircleShape)
+                            .clickable { onVoiceMutate(chip) }
+                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
                         Icon(
-                            imageVector = if (isPinned) Icons.Filled.Bookmark else Icons.Filled.BookmarkBorder,
-                            contentDescription = if (isPinned) "Désépingler" else "Épingler",
-                            tint = if (isPinned) LiquidTokens.Colors.PillarArgent else LiquidTokens.Colors.TextSecondary,
-                            modifier = Modifier.size(16.dp)
-                        )
-                    }
-                }
-
-                // Native Android Share Button
-                Box(
-                    modifier = Modifier
-                        .size(32.dp)
-                        .clip(CircleShape)
-                        .background(LiquidTokens.Colors.CardSurfaceElevated)
-                        .border(1.dp, LiquidTokens.Colors.CardBorder, CircleShape)
-                        .clickable {
-                            shareQelyaText(
-                                context = context,
-                                title = card.title,
-                                body = exportShareBody?.invoke(card) ?: card.subtitle.ifBlank { card.sourceLabel }
-                            )
-                        },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Share,
-                        contentDescription = "Partager",
-                        tint = LiquidTokens.Colors.TextPrimary,
-                        modifier = Modifier.size(15.dp)
-                    )
-                }
-
-                // Direct Voice Mutation Trigger on Card
-                Box(
-                    modifier = Modifier
-                        .size(32.dp)
-                        .clip(CircleShape)
-                        .background(if (isListeningSpeech) LiquidTokens.Colors.AccentAction else LiquidTokens.Colors.CardSurfaceElevated)
-                        .border(
-                            1.dp,
-                            if (isListeningSpeech) LiquidTokens.Colors.AccentAction else LiquidTokens.Colors.CardBorder,
-                            CircleShape
-                        )
-                        .clickable {
-                            if (isListeningSpeech) {
-                                runCatching { speechRecognizer?.stopListening() }
-                                isListeningSpeech = false
-                                speechHint = null
-                            } else {
-                                startDirectVoiceMutation()
-                            }
-                        },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = if (isListeningSpeech) Icons.Filled.GraphicEq else Icons.Filled.Mic,
-                        contentDescription = "Ajuster à la voix",
-                        tint = if (isListeningSpeech) LiquidTokens.Colors.CanvasBackground else LiquidTokens.Colors.AccentAction,
-                        modifier = Modifier.size(16.dp)
-                    )
-                }
-
-                Box(
-                    modifier = Modifier
-                        .size(32.dp)
-                        .clip(CircleShape)
-                        .background(LiquidTokens.Colors.SurfaceInset)
-                        .border(1.dp, LiquidTokens.Colors.CardBorder, CircleShape)
-                        .clickable(onClick = onDismiss),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        Icons.Filled.Close,
-                        contentDescription = "Fermer la carte",
-                        tint = LiquidTokens.Colors.TextSecondary,
-                        modifier = Modifier.size(15.dp)
-                    )
-                }
-            }
-
-            // Live Speech Feedback or Contextual French Voice Chips
-            val mutationChips = card.suggestedVoiceMutations.ifEmpty {
-                listOf("Partager équitablement", "Moins cher", "Voir la météo")
-            }
-            if (speechHint != null) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 18.dp)
-                        .padding(bottom = 10.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(LiquidTokens.Colors.AccentAction.copy(alpha = 0.16f))
-                        .border(1.dp, LiquidTokens.Colors.AccentAction, RoundedCornerShape(10.dp))
-                        .padding(horizontal = 12.dp, vertical = 7.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Icon(Icons.Filled.GraphicEq, contentDescription = null, tint = LiquidTokens.Colors.AccentAction, modifier = Modifier.size(15.dp))
-                    Text(speechHint ?: "", style = LiquidTokens.TypographyTokens.Caption, color = LiquidTokens.Colors.TextPrimary)
-                }
-            } else {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 18.dp)
-                        .padding(bottom = 12.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    mutationChips.forEach { chip ->
-                        Row(
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .background(LiquidTokens.Colors.CardSurfaceElevated)
-                                .border(1.dp, LiquidTokens.Colors.CardBorder, CircleShape)
-                                .clickable { onVoiceMutate(chip) }
-                                .padding(horizontal = 10.dp, vertical = 5.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)
-                        ) {
-                            Icon(Icons.Filled.Mic, contentDescription = null, tint = LiquidTokens.Colors.AccentAction, modifier = Modifier.size(12.dp))
-                            Text(chip, style = LiquidTokens.TypographyTokens.Caption, color = LiquidTokens.Colors.TextPrimary)
-                        }
-                    }
-                }
-            }
-
-            HorizontalDivider(color = LiquidTokens.Colors.CardBorder, thickness = 1.dp)
-
-            // Scrollable Primitive Body with Smooth Bottom Edge Fade
-            val bodyScroll = rememberScrollState()
-            Box(modifier = Modifier.fillMaxSize()) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .verticalScroll(bodyScroll)
-                        .padding(start = 18.dp, end = 18.dp, top = 16.dp, bottom = 36.dp),
-                    verticalArrangement = Arrangement.spacedBy(LiquidTokens.Layout.SectionSpacing)
-                ) {
-                    card.nodes.forEach { node ->
-                        when (node) {
-                            is PrimitiveNode.HeaderStat -> HeaderStatView(node.data)
-                            is PrimitiveNode.SpatialMiniMap -> SpatialMiniMapView(node.data)
-                            is PrimitiveNode.OptionSelector -> OptionSelectorView(
-                                data = node.data,
-                                onSelect = { optId -> onSelectOption(card.cardId, node.id, optId) }
-                            )
-                            is PrimitiveNode.SplitAllocator -> SplitAllocatorView(
-                                data = node.data,
-                                onAdjust = { participantId, newShare ->
-                                    onAdjustSplit(card.cardId, node.id, participantId, newShare)
-                                }
-                            )
-                            is PrimitiveNode.TimeSlotPicker -> TimeSlotPickerView(
-                                data = node.data,
-                                onSelectSlot = { slotId -> onSelectTimeSlot(card.cardId, node.id, slotId) }
-                            )
-                            is PrimitiveNode.VerifiedPayTrigger -> VerifiedPayTrigger(
-                                data = node.data,
-                                onAuthorize = onAuthorizePayment
-                            )
-                            is PrimitiveNode.SubscriptionGuard -> SubscriptionGuardPrimitiveView(
-                                data = node.data,
-                                onToggleFreeze = onToggleSubscriptionFreeze
-                            )
-                            is PrimitiveNode.TimelineStream -> TimelineStreamPrimitiveView(node.data)
-                            is PrimitiveNode.ProjectMicroAction -> ProjectMicroActionPrimitiveView(
-                                data = node.data,
-                                onToggleProject = onToggleProjectCompletion
-                            )
-                            is PrimitiveNode.PriceComparator -> PriceComparatorView(node.data)
-                            is PrimitiveNode.FilteredList -> FilteredListView(node.data)
-                            is PrimitiveNode.QrPayBadge -> QrPayBadgePrimitiveView(node.data)
-                            is PrimitiveNode.AlertBanner -> AlertBannerView(node.data, onActionIntent)
-                            is PrimitiveNode.ProgressSkeleton -> ProgressSkeletonView(node.data)
-                            is PrimitiveNode.ActionChipRow -> ActionChipRowView(node.chips, onActionIntent)
-                            is PrimitiveNode.WeatherWidget -> WeatherWidgetCard(node.data)
-                            is PrimitiveNode.CalculatorCard -> CalculatorInteractiveCard(node.data)
-                            is PrimitiveNode.QuizCard -> QuizInteractiveCard(
-                                data = node.data,
-                                onActionIntent = onActionIntent,
-                                bestScore = quizBestScore,
-                                onSelectQuizCategory = onSelectQuizCategory,
-                                onQuizCompleted = onQuizCompleted
-                            )
-                            is PrimitiveNode.KnowledgeCard -> KnowledgeEditorialCard(node.data)
-                            is PrimitiveNode.DataTable -> StructuredDataTable(node.data)
-                            is PrimitiveNode.PermissionGateCard -> PermissionGateCardComposable(
-                                data = node.data,
-                                onResolve = onResolvePermission
-                            )
-                        }
-                    }
-
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 4.dp),
-                        horizontalArrangement = Arrangement.Center,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            Icons.AutoMirrored.Filled.ArrowBack,
+                            Icons.Filled.Mic,
                             contentDescription = null,
-                            tint = LiquidTokens.Colors.TextSecondary.copy(alpha = 0.7f),
-                            modifier = Modifier.size(13.dp)
+                            tint = LiquidTokens.Colors.OrbCyan,
+                            modifier = Modifier.size(12.dp)
                         )
-                        Spacer(modifier = Modifier.size(6.dp))
                         Text(
-                            text = "Glissez vers la gauche pour fermer",
+                            chip,
                             style = LiquidTokens.TypographyTokens.Caption,
-                            color = LiquidTokens.Colors.TextSecondary.copy(alpha = 0.8f)
+                            color = LiquidTokens.Colors.TextPrimary
                         )
                     }
                 }
+            }
+        }
 
-                // Smooth VisionOS-style bottom edge fade gradient
-                if (bodyScroll.canScrollForward) {
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .fillMaxWidth()
-                            .height(32.dp)
-                            .background(
-                                androidx.compose.ui.graphics.Brush.verticalGradient(
-                                    colors = listOf(
-                                        androidx.compose.ui.graphics.Color.Transparent,
-                                        LiquidTokens.Colors.CardSurface
-                                    )
+        HorizontalDivider(color = LiquidTokens.Colors.CardBorder.copy(alpha = 0.7f), thickness = 1.dp)
+
+        // Scrollable Primitive Body with Smooth VisionOS Bottom Edge Fade
+        val bodyScroll = rememberScrollState()
+        Box(modifier = Modifier.fillMaxSize()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(bodyScroll)
+                    .padding(start = 18.dp, end = 18.dp, top = 16.dp, bottom = 42.dp),
+                verticalArrangement = Arrangement.spacedBy(LiquidTokens.Layout.SectionSpacing)
+            ) {
+                card.nodes.forEach { node ->
+                    when (node) {
+                        is PrimitiveNode.HeaderStat -> HeaderStatView(node.data)
+                        is PrimitiveNode.SpatialMiniMap -> SpatialMiniMapView(node.data)
+                        is PrimitiveNode.OptionSelector -> OptionSelectorView(
+                            data = node.data,
+                            onSelect = { optId -> onSelectOption(card.cardId, node.id, optId) }
+                        )
+                        is PrimitiveNode.SplitAllocator -> SplitAllocatorView(
+                            data = node.data,
+                            onAdjust = { participantId, newShare ->
+                                onAdjustSplit(card.cardId, node.id, participantId, newShare)
+                            }
+                        )
+                        is PrimitiveNode.TimeSlotPicker -> TimeSlotPickerView(
+                            data = node.data,
+                            onSelectSlot = { slotId -> onSelectTimeSlot(card.cardId, node.id, slotId) }
+                        )
+                        is PrimitiveNode.VerifiedPayTrigger -> VerifiedPayTrigger(
+                            data = node.data,
+                            onAuthorize = onAuthorizePayment
+                        )
+                        is PrimitiveNode.SubscriptionGuard -> SubscriptionGuardPrimitiveView(
+                            data = node.data,
+                            onToggleFreeze = onToggleSubscriptionFreeze
+                        )
+                        is PrimitiveNode.TimelineStream -> TimelineStreamPrimitiveView(node.data)
+                        is PrimitiveNode.ProjectMicroAction -> ProjectMicroActionPrimitiveView(
+                            data = node.data,
+                            onToggleProject = onToggleProjectCompletion
+                        )
+                        is PrimitiveNode.PriceComparator -> PriceComparatorView(node.data)
+                        is PrimitiveNode.FilteredList -> FilteredListView(node.data)
+                        is PrimitiveNode.QrPayBadge -> QrPayBadgePrimitiveView(node.data)
+                        is PrimitiveNode.AlertBanner -> AlertBannerView(node.data, onActionIntent)
+                        is PrimitiveNode.ProgressSkeleton -> ProgressSkeletonView(node.data)
+                        is PrimitiveNode.ActionChipRow -> ActionChipRowView(node.chips, onActionIntent)
+                        is PrimitiveNode.WeatherWidget -> WeatherWidgetCard(node.data)
+                        is PrimitiveNode.CalculatorCard -> CalculatorInteractiveCard(node.data)
+                        is PrimitiveNode.QuizCard -> QuizInteractiveCard(
+                            data = node.data,
+                            onActionIntent = onActionIntent,
+                            bestScore = quizBestScore,
+                            onSelectQuizCategory = onSelectQuizCategory,
+                            onQuizCompleted = onQuizCompleted
+                        )
+                        is PrimitiveNode.KnowledgeCard -> KnowledgeEditorialCard(node.data)
+                        is PrimitiveNode.DataTable -> StructuredDataTable(node.data)
+                        is PrimitiveNode.PermissionGateCard -> PermissionGateCardComposable(
+                            data = node.data,
+                            onResolve = onResolvePermission
+                        )
+                    }
+                }
+            }
+
+            // Smooth VisionOS-style bottom edge fade gradient
+            if (bodyScroll.canScrollForward) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .height(38.dp)
+                        .background(
+                            androidx.compose.ui.graphics.Brush.verticalGradient(
+                                colors = listOf(
+                                    androidx.compose.ui.graphics.Color.Transparent,
+                                    LiquidTokens.Colors.CardSurface.copy(alpha = 0.90f),
+                                    LiquidTokens.Colors.CardSurface
                                 )
                             )
-                    )
-                }
+                        )
+                )
             }
         }
     }
 }
+
+/**
+ * Legacy Floating Ephemeral Card Stack wrapper delegating to [MaterializedGeneratedSurface].
+ */
+@Composable
+fun EphemeralCardStack(
+    card: EphemeralCard?,
+    isPinned: Boolean = false,
+    quizBestScore: Int = 0,
+    onDismiss: () -> Unit,
+    onTogglePin: ((EphemeralCard) -> Unit)? = null,
+    exportShareBody: ((EphemeralCard) -> String)? = null,
+    onSelectQuizCategory: ((QuizCategory) -> Unit)? = null,
+    onQuizCompleted: ((score: Int, total: Int, bestStreakInRun: Int) -> Unit)? = null,
+    onSelectOption: (cardId: Long, nodeId: String, optionId: String) -> Unit,
+    onSelectTimeSlot: (cardId: Long, nodeId: String, slotId: String) -> Unit,
+    onAdjustSplit: (cardId: Long, nodeId: String, participantId: String, newShareMinor: Long) -> Unit,
+    onToggleSubscriptionFreeze: (subscriptionId: String) -> Unit,
+    onToggleProjectCompletion: (projectId: String) -> Unit,
+    onResolvePermission: (requestId: String, decision: PermissionDecision) -> Unit,
+    onAuthorizePayment: suspend (VerifiedPayTriggerData) -> PaymentSettlementReceipt,
+    onVoiceMutate: (transcript: String) -> Unit,
+    onActionIntent: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    if (card == null) return
+    MaterializedGeneratedSurface(
+        card = card,
+        quizBestScore = quizBestScore,
+        onDismiss = onDismiss,
+        exportShareBody = exportShareBody,
+        onSelectQuizCategory = onSelectQuizCategory,
+        onQuizCompleted = onQuizCompleted,
+        onSelectOption = onSelectOption,
+        onSelectTimeSlot = onSelectTimeSlot,
+        onAdjustSplit = onAdjustSplit,
+        onToggleSubscriptionFreeze = onToggleSubscriptionFreeze,
+        onToggleProjectCompletion = onToggleProjectCompletion,
+        onResolvePermission = onResolvePermission,
+        onAuthorizePayment = onAuthorizePayment,
+        onVoiceMutate = onVoiceMutate,
+        onActionIntent = onActionIntent,
+        modifier = modifier
+    )
+}
+
 
 // MARK: - 0x01 HeaderStat
 

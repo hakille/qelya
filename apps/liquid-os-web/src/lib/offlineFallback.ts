@@ -433,10 +433,19 @@ export function fallbackIntent(input: string): IntentResponse {
   const cardId = ++nextCardId;
   const nowSec = Math.floor(Date.now() / 1000);
 
-  // 0.0 Météo ("météo paris", "meteo tokyo", "pluie")
-  if (q.includes('météo') || q.includes('meteo') || q.includes('temps qu') || q.includes('prévision') || q.includes('prevision')) {
+  // 0.0 Météo ("météo paris", "meteo tokyo", "quel temps", "weather", "pluie")
+  if (
+    q.includes('météo') ||
+    q.includes('meteo') ||
+    q.includes('quel temps') ||
+    q.includes('temps qu') ||
+    q.includes('weather') ||
+    q.includes('prévision') ||
+    q.includes('prevision')
+  ) {
     const cityCandidate = input
-      .replace(/\b(météo|meteo|temps|prévisions|previsions|à|a|sur|pour|aujourd['’]hui|demain)\b/gi, '')
+      .replace(/\b(météo|meteo|quel|temps|weather|fait|il|prévisions|previsions|à|a|sur|pour|aujourd['’]hui|demain)\b/gi, '')
+      .replace(/[?!.]+/g, '')
       .trim();
     const weather = buildOfflineWeatherWidget(cityCandidate || 'Paris');
     const card: CardSchema = {
@@ -461,8 +470,15 @@ export function fallbackIntent(input: string): IntentResponse {
     };
   }
 
-  // 0.1 Quiz Multi-Catégories ("quiz", "quiz sciences", "quiz histoire", etc.)
-  if (q.includes('quiz') || q.includes('quizz')) {
+  // 0.1 Quiz Multi-Catégories ("quiz", "teste-moi", "quiz sciences", "quiz histoire", etc.)
+  if (
+    q.includes('quiz') ||
+    q.includes('quizz') ||
+    q.includes('teste-moi') ||
+    q.includes('teste moi') ||
+    q.includes('test-moi') ||
+    q.includes('test moi')
+  ) {
     const pack = findQuizCategory(q);
     const card: CardSchema = {
       card_id: cardId,
