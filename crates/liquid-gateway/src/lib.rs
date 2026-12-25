@@ -28,6 +28,6 @@ pub use state::{
     resolve_default_static_dir, AppState, GatewayConfig, SharedCardRecord, StoredChallenge,
 };
 pub use storage::{
-    build_store_from_config, InMemoryQelyaStore, PersistedCardRecord, QelyaStore,
+    build_store_from_config, InMemoryQelyaStore, NoteRecord, PersistedCardRecord, QelyaStore,
     SignedTransferRecord, StorageConfig, DEFAULT_CARD_RING_CAPACITY,
 };

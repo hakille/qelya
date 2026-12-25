@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Procedural liquid breathing aurora sphere for Qelya v0.6.0 Empty Resting State.
+/// Procedural liquid breathing aurora sphere for Qelya v0.7.0 Empty Resting State.
 ///
 /// Built with SwiftUI 17+ `TimelineView(.animation)` + `Canvas` (120Hz ProMotion smooth):
 /// - Strictly OLED Deep Night Blue palette (Sapphire `#3B82F6`, Cyan `#06B6D4`, Emerald `#10B981`, Optical White `#F8FAFC`)

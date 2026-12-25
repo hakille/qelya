@@ -1,0 +1,765 @@
+/* ============================================================================
+   Qelya Web OS v0.7.0 — Living Intelligence Surfaces & Side-by-Side Split
+   Zero-Chrome Pure Intent Canvas extension for Timer, Markets, Notes & Split.
+   ============================================================================ */
+
+/* Surface-Reactive Ambient Aurora for New v0.7.0 Surfaces */
+.qelya-v6-shell[data-surface='timer'] {
+  --v6-aurora-a: rgba(56, 189, 248, 0.21);
+  --v6-aurora-b: rgba(16, 185, 129, 0.11);
+}
+
+.qelya-v6-shell[data-surface='markets'] {
+  --v6-aurora-a: rgba(16, 185, 129, 0.2);
+  --v6-aurora-b: rgba(245, 158, 11, 0.11);
+}
+
+.qelya-v6-shell[data-surface='notes'] {
+  --v6-aurora-a: rgba(129, 140, 248, 0.2);
+  --v6-aurora-b: rgba(56, 189, 248, 0.1);
+}
+
+.qelya-v6-shell[data-surface='split'] {
+  --v6-aurora-a: rgba(59, 130, 246, 0.19);
+  --v6-aurora-b: rgba(16, 185, 129, 0.12);
+}
+
+/* Streaming Stage Pill (shown quietly above active surface during SSE updates) */
+.qelya-v7-stream-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 4px 13px;
+  border-radius: var(--radius-pill);
+  background: rgba(14, 24, 44, 0.78);
+  border: 1px solid rgba(56, 189, 248, 0.32);
+  color: rgba(224, 242, 254, 0.94);
+  font-size: 12px;
+  font-weight: 500;
+  animation: qelyaFadeInSoft 180ms var(--ease-spring);
+}
+
+.qelya-v7-live-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #34d399;
+  box-shadow: 0 0 10px rgba(52, 211, 153, 0.75);
+  flex-shrink: 0;
+  animation: qelyaLivePulse 2s ease-in-out infinite;
+}
+
+.qelya-v7-live-dot--muted {
+  background: rgba(148, 163, 184, 0.65);
+  box-shadow: none;
+  animation: none;
+}
+
+@keyframes qelyaLivePulse {
+  0%,
+  100% {
+    opacity: 0.55;
+    transform: scale(0.92);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.12);
+  }
+}
+
+/* ============================================================================
+   Shared v0.7.0 Surface Header & Icon Craft
+   ============================================================================ */
+
+.qelya-v7-surface-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  margin-bottom: 18px;
+}
+
+.qelya-v7-surface-head--wrap {
+  flex-wrap: wrap;
+}
+
+.qelya-v7-surface-title-group {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.qelya-v7-surface-icon {
+  width: 38px;
+  height: 38px;
+  border-radius: 13px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  border: 1px solid rgba(148, 163, 184, 0.18);
+  box-shadow: inset 0 1px 0 rgba(248, 250, 252, 0.08);
+}
+
+.qelya-v7-surface-icon--timer {
+  background: linear-gradient(145deg, rgba(56, 189, 248, 0.22), rgba(16, 185, 129, 0.14));
+  border-color: rgba(56, 189, 248, 0.34);
+  color: #7dd3fc;
+}
+
+.qelya-v7-surface-icon--markets {
+  background: linear-gradient(145deg, rgba(16, 185, 129, 0.22), rgba(245, 158, 11, 0.14));
+  border-color: rgba(52, 211, 153, 0.34);
+  color: #34d399;
+}
+
+.qelya-v7-surface-icon--notes {
+  background: linear-gradient(145deg, rgba(129, 140, 248, 0.24), rgba(59, 130, 246, 0.14));
+  border-color: rgba(129, 140, 248, 0.36);
+  color: #a5b4fc;
+}
+
+.qelya-v7-surface-title {
+  font-size: 19px;
+  font-weight: 650;
+  letter-spacing: -0.025em;
+  color: var(--text-primary);
+  line-height: 1.2;
+}
+
+.qelya-v7-surface-sub {
+  margin-top: 3px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  color: rgba(148, 163, 184, 0.85);
+}
+
+.qelya-v7-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 11px;
+  font-size: 11.5px;
+}
+
+.qelya-v7-surface-footnote {
+  margin-top: 16px;
+  text-align: center;
+  font-size: 11.5px;
+  color: rgba(148, 163, 184, 0.68);
+}
+
+/* ============================================================================
+   1. VisionOS Glowing Timer Surface
+   ============================================================================ */
+
+.qelya-v7-timer-scroll {
+  display: flex;
+  flex-direction: column;
+}
+
+.qelya-v7-timer-ring-stage {
+  position: relative;
+  width: 248px;
+  height: 248px;
+  margin: 4px auto 20px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.qelya-v7-timer-svg {
+  width: 248px;
+  height: 248px;
+  overflow: visible;
+}
+
+.qelya-v7-timer-arc {
+  transition: stroke-dashoffset 520ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.qelya-v7-timer-readout {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  pointer-events: none;
+}
+
+.qelya-v7-timer-digits {
+  font-size: 50px;
+  font-weight: 650;
+  letter-spacing: -0.04em;
+  line-height: 1;
+  color: #f8fafc;
+  text-shadow: 0 4px 24px rgba(56, 189, 248, 0.2);
+}
+
+.qelya-v7-timer-digits--warn {
+  color: #fde68a;
+  text-shadow: 0 4px 24px rgba(245, 158, 11, 0.35);
+}
+
+.qelya-v7-timer-digits--done {
+  color: #6ee7b7;
+  text-shadow: 0 4px 28px rgba(16, 185, 129, 0.45);
+}
+
+.qelya-v7-timer-caption {
+  font-size: 12px;
+  font-weight: 500;
+  color: rgba(148, 163, 184, 0.85);
+}
+
+.qelya-v7-timer-presets {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  margin-bottom: 20px;
+}
+
+.qelya-v7-preset-pill {
+  padding: 7px 14px;
+  border-radius: var(--radius-pill);
+  background: rgba(15, 23, 42, 0.56);
+  border: 1px solid rgba(148, 163, 184, 0.16);
+  color: rgba(203, 213, 225, 0.88);
+  font-size: 12.5px;
+  font-weight: 550;
+  transition:
+    background 160ms ease,
+    border-color 160ms ease,
+    color 160ms ease,
+    transform 160ms var(--ease-spring);
+}
+
+.qelya-v7-preset-pill:hover {
+  background: rgba(30, 41, 59, 0.82);
+  border-color: rgba(125, 211, 252, 0.36);
+  color: #f8fafc;
+}
+
+.qelya-v7-preset-pill--active {
+  background: rgba(56, 189, 248, 0.18);
+  border-color: rgba(56, 189, 248, 0.52);
+  color: #e0f2fe;
+}
+
+.qelya-v7-timer-controls {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.qelya-v7-timer-primary-btn {
+  min-width: 146px;
+  height: 44px;
+  padding: 0 22px;
+  border-radius: var(--radius-pill);
+  background: linear-gradient(135deg, #10b981 0%, #0ea5e9 100%);
+  border: 1px solid rgba(110, 231, 183, 0.38);
+  color: #f8fafc;
+  font-size: 14px;
+  font-weight: 650;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  box-shadow: 0 10px 26px rgba(16, 185, 129, 0.28);
+  transition:
+    transform 160ms var(--ease-spring),
+    filter 160ms ease,
+    box-shadow 160ms ease;
+}
+
+.qelya-v7-timer-primary-btn--running {
+  background: linear-gradient(135deg, #3b82f6 0%, #06b6d4 100%);
+  border-color: rgba(125, 211, 252, 0.44);
+  box-shadow: 0 10px 26px rgba(59, 130, 246, 0.28);
+}
+
+.qelya-v7-timer-primary-btn:hover {
+  filter: brightness(1.07);
+  transform: translateY(-1px);
+}
+
+.qelya-v7-timer-primary-btn:active {
+  transform: scale(0.96);
+}
+
+.qelya-v7-timer-secondary-btn {
+  height: 44px;
+  padding: 0 16px;
+  border-radius: var(--radius-pill);
+  background: rgba(15, 23, 42, 0.65);
+  border: 1px solid rgba(148, 163, 184, 0.18);
+  color: rgba(226, 232, 240, 0.9);
+  font-size: 13px;
+  font-weight: 550;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  transition:
+    background 160ms ease,
+    border-color 160ms ease,
+    transform 160ms var(--ease-spring);
+}
+
+.qelya-v7-timer-secondary-btn:hover:not(:disabled) {
+  background: rgba(30, 41, 59, 0.85);
+  border-color: rgba(148, 163, 184, 0.34);
+}
+
+.qelya-v7-timer-secondary-btn:disabled {
+  opacity: 0.42;
+  cursor: default;
+}
+
+/* ============================================================================
+   2. Live Markets Surface (BTC / ETH / SOL / XAU + SVG Sparklines)
+   ============================================================================ */
+
+.qelya-v7-markets-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.qelya-v7-currency-toggle {
+  display: inline-flex;
+  padding: 3px;
+  border-radius: var(--radius-pill);
+  background: rgba(15, 23, 42, 0.72);
+  border: 1px solid rgba(148, 163, 184, 0.16);
+}
+
+.qelya-v7-curr-btn {
+  padding: 5px 12px;
+  border-radius: var(--radius-pill);
+  font-size: 12px;
+  font-weight: 600;
+  color: rgba(148, 163, 184, 0.85);
+  transition:
+    background 160ms ease,
+    color 160ms ease;
+}
+
+.qelya-v7-curr-btn--active {
+  background: rgba(56, 189, 248, 0.2);
+  color: #f8fafc;
+}
+
+.qelya-v7-icon-pill-btn {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  background: rgba(15, 23, 42, 0.68);
+  border: 1px solid rgba(148, 163, 184, 0.16);
+  color: rgba(203, 213, 225, 0.88);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition:
+    background 160ms ease,
+    border-color 160ms ease,
+    color 160ms ease;
+}
+
+.qelya-v7-icon-pill-btn:hover:not(:disabled) {
+  background: rgba(30, 41, 59, 0.86);
+  border-color: rgba(148, 163, 184, 0.34);
+  color: #f8fafc;
+}
+
+.qelya-v7-spin {
+  animation: qelyaOrbitSpin 0.85s linear infinite;
+}
+
+.qelya-v7-markets-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.qelya-v7-asset-card {
+  padding: 15px 16px 13px;
+  border-radius: 20px;
+  background: linear-gradient(160deg, rgba(24, 34, 56, 0.72) 0%, rgba(14, 21, 37, 0.84) 100%);
+  border: 1px solid rgba(148, 163, 184, 0.14);
+  box-shadow: inset 0 1px 0 rgba(248, 250, 252, 0.06);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  transition:
+    border-color 180ms ease,
+    transform 180ms var(--ease-spring);
+}
+
+.qelya-v7-asset-card:hover {
+  border-color: rgba(148, 163, 184, 0.28);
+  transform: translateY(-1px);
+}
+
+.qelya-v7-asset-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.qelya-v7-asset-id {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.qelya-v7-asset-badge {
+  min-width: 40px;
+  height: 30px;
+  padding: 0 7px;
+  border-radius: 10px;
+  border: 1px solid transparent;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11.5px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  flex-shrink: 0;
+}
+
+.qelya-v7-asset-name {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.qelya-v7-asset-ticker {
+  font-size: 11px;
+  color: rgba(148, 163, 184, 0.74);
+  font-weight: 500;
+}
+
+.qelya-v7-delta-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 8px;
+  border-radius: var(--radius-pill);
+  font-size: 11.5px;
+  font-weight: 650;
+  flex-shrink: 0;
+}
+
+.qelya-v7-delta-badge--up {
+  background: rgba(16, 185, 129, 0.16);
+  border: 1px solid rgba(52, 211, 153, 0.34);
+  color: #6ee7b7;
+}
+
+.qelya-v7-delta-badge--down {
+  background: rgba(244, 63, 94, 0.15);
+  border: 1px solid rgba(251, 113, 133, 0.34);
+  color: #fda4af;
+}
+
+.qelya-v7-asset-price {
+  font-size: 24px;
+  font-weight: 700;
+  letter-spacing: -0.03em;
+  color: #f8fafc;
+  line-height: 1.1;
+}
+
+.qelya-v7-sparkline {
+  width: 100%;
+  height: 44px;
+  display: block;
+}
+
+/* ============================================================================
+   3. Persistent Smart Notes Surface
+   ============================================================================ */
+
+.qelya-v7-note-add-form {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 6px 6px 14px;
+  border-radius: 16px;
+  background: rgba(15, 23, 42, 0.72);
+  border: 1px solid rgba(148, 163, 184, 0.18);
+  margin-bottom: 18px;
+  transition: border-color 180ms ease, box-shadow 180ms ease;
+}
+
+.qelya-v7-note-add-form:focus-within {
+  border-color: rgba(129, 140, 248, 0.56);
+  box-shadow: 0 0 0 3px rgba(129, 140, 248, 0.14);
+}
+
+.qelya-v7-note-add-input {
+  flex: 1;
+  min-width: 0;
+  height: 36px;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 14px;
+  font-weight: 450;
+}
+
+.qelya-v7-note-add-input::placeholder {
+  color: rgba(148, 163, 184, 0.62);
+}
+
+.qelya-v7-note-add-btn {
+  width: 34px;
+  height: 34px;
+  border-radius: 11px;
+  background: linear-gradient(135deg, #6366f1 0%, #3b82f6 100%);
+  color: #f8fafc;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  transition: transform 160ms var(--ease-spring), opacity 160ms ease;
+}
+
+.qelya-v7-note-add-btn:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.qelya-v7-note-add-btn:active:not(:disabled) {
+  transform: scale(0.92);
+}
+
+.qelya-v7-notes-sections {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.qelya-v7-notes-section-label {
+  font-size: 11px;
+  font-weight: 650;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: rgba(148, 163, 184, 0.72);
+  margin-bottom: 8px;
+  padding-left: 2px;
+}
+
+.qelya-v7-notes-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.qelya-v7-note-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 13px;
+  border-radius: 16px;
+  background: rgba(17, 25, 43, 0.72);
+  border: 1px solid rgba(148, 163, 184, 0.13);
+  transition:
+    background 160ms ease,
+    border-color 160ms ease,
+    opacity 180ms ease;
+}
+
+.qelya-v7-note-row:hover {
+  background: rgba(23, 33, 55, 0.86);
+  border-color: rgba(148, 163, 184, 0.24);
+}
+
+.qelya-v7-note-row--pinned {
+  border-color: rgba(245, 158, 11, 0.28);
+  background: linear-gradient(135deg, rgba(30, 35, 55, 0.8), rgba(18, 25, 42, 0.82));
+}
+
+.qelya-v7-note-row--done {
+  opacity: 0.62;
+}
+
+.qelya-v7-note-check {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: 1.75px solid rgba(148, 163, 184, 0.44);
+  background: rgba(15, 23, 42, 0.5);
+  color: #06121f;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  transition:
+    background 180ms ease,
+    border-color 180ms ease,
+    transform 160ms var(--ease-spring);
+}
+
+.qelya-v7-note-check--checked {
+  background: #34d399;
+  border-color: #34d399;
+}
+
+.qelya-v7-note-body {
+  flex: 1;
+  min-width: 0;
+  cursor: pointer;
+}
+
+.qelya-v7-note-text {
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--text-primary);
+  line-height: 1.38;
+  word-break: break-word;
+  transition: color 180ms ease;
+}
+
+.qelya-v7-note-row--done .qelya-v7-note-text {
+  text-decoration: line-through;
+  color: rgba(148, 163, 184, 0.78);
+}
+
+.qelya-v7-note-meta {
+  margin-top: 2px;
+  font-size: 11px;
+  color: rgba(148, 163, 184, 0.65);
+}
+
+.qelya-v7-note-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.qelya-v7-note-icon-btn {
+  width: 30px;
+  height: 30px;
+  border-radius: 10px;
+  color: rgba(148, 163, 184, 0.72);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition:
+    background 150ms ease,
+    color 150ms ease;
+}
+
+.qelya-v7-note-icon-btn:hover {
+  background: rgba(148, 163, 184, 0.14);
+  color: #f8fafc;
+}
+
+.qelya-v7-note-icon-btn--pinned {
+  color: #fbbf24;
+  background: rgba(245, 158, 11, 0.14);
+}
+
+.qelya-v7-note-icon-btn--danger:hover {
+  background: rgba(244, 63, 94, 0.16);
+  color: #fda4af;
+}
+
+.qelya-v7-notes-empty {
+  padding: 36px 20px;
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  color: rgba(148, 163, 184, 0.72);
+}
+
+.qelya-v7-notes-empty p {
+  font-size: 14.5px;
+  font-weight: 550;
+  color: rgba(226, 232, 240, 0.88);
+}
+
+.qelya-v7-notes-empty span {
+  font-size: 12.5px;
+  max-width: 320px;
+}
+
+/* ============================================================================
+   4. Natural Side-by-Side Comparison Split (Desktop >= 960px, Zero Chrome!)
+   ============================================================================ */
+
+.qelya-v6-surface-stage--split {
+  max-width: 1180px;
+}
+
+.qelya-v7-split-grid {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+  overflow: hidden;
+}
+
+.qelya-v7-split-pane {
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.qelya-v7-split-pane .qelya-v6-surface-scroll-frame {
+  flex: 1;
+  min-height: 0;
+}
+
+@media (max-width: 959px) {
+  .qelya-v6-surface-stage--split {
+    max-width: 780px;
+  }
+
+  .qelya-v7-split-grid {
+    grid-template-columns: minmax(0, 1fr);
+    overflow-y: auto;
+    padding-bottom: 24px;
+  }
+
+  .qelya-v7-split-pane {
+    overflow: visible;
+  }
+}
+
+@media (max-width: 600px) {
+  .qelya-v7-markets-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .qelya-v7-timer-ring-stage,
+  .qelya-v7-timer-svg {
+    width: 214px;
+    height: 214px;
+  }
+
+  .qelya-v7-timer-digits {
+    font-size: 42px;
+  }
+}

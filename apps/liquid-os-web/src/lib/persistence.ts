@@ -7,6 +7,7 @@
 import type {
   AutonomyPolicyDto,
   CardSchema,
+  NoteRecord,
   ProactiveRoutineDto,
   RawSubscriptionStatus,
   RecentTransaction,
@@ -51,6 +52,8 @@ export interface QelyaPersistedState {
   pinnedCards?: StoredCardEntry[];
   recentCards?: StoredCardEntry[];
   quizStats?: PersistedQuizStats;
+  notes?: NoteRecord[];
+  marketsCurrency?: 'EUR' | 'USD';
 }
 
 const DEFAULT_QUIZ_STATS: PersistedQuizStats = {
@@ -59,6 +62,28 @@ const DEFAULT_QUIZ_STATS: PersistedQuizStats = {
   totalAnswered: 0,
   totalCorrect: 0,
 };
+
+export function createDefaultNotes(): NoteRecord[] {
+  const now = new Date().toISOString();
+  return [
+    {
+      id: 'note-tokyo-jrpass',
+      text: 'Réserver le JR Pass 7 jours pour Tokyo',
+      done: false,
+      pinned: true,
+      created_at: now,
+      updated_at: now,
+    },
+    {
+      id: 'note-cafe-grain',
+      text: 'Acheter du café en grain bio',
+      done: false,
+      pinned: false,
+      created_at: now,
+      updated_at: now,
+    },
+  ];
+}
 
 function canUseStorage(): boolean {
   try {
@@ -97,6 +122,12 @@ export function loadPersistedState(): QelyaPersistedState {
             totalCorrect: Number(parsed.quizStats.totalCorrect) || 0,
           }
         : undefined,
+      notes: Array.isArray(parsed.notes)
+        ? parsed.notes
+            .filter((n): n is NoteRecord => Boolean(n && typeof n.id === 'string' && typeof n.text === 'string'))
+            .slice(0, 120)
+        : undefined,
+      marketsCurrency: parsed.marketsCurrency === 'USD' ? 'USD' : parsed.marketsCurrency === 'EUR' ? 'EUR' : undefined,
     };
   } catch {
     return { version: 5 };
@@ -116,6 +147,15 @@ export function savePersistedPatch(patch: Partial<Omit<QelyaPersistedState, 'ver
   } catch {
     // Ignore storage quota or private browsing errors gracefully
   }
+}
+
+export function loadPersistedNotes(): NoteRecord[] {
+  const st = loadPersistedState();
+  return st.notes ?? createDefaultNotes();
+}
+
+export function savePersistedNotes(notes: NoteRecord[]): void {
+  savePersistedPatch({ notes: notes.slice(0, 120) });
 }
 
 export function loadQuizStats(): PersistedQuizStats {

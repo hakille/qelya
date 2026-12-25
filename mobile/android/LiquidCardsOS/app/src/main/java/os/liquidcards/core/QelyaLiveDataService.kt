@@ -20,13 +20,52 @@ data class GeocodedCity(
     val longitude: Double
 )
 
+data class MarketAsset(
+    val symbol: String,
+    val name: String,
+    val priceEur: Double,
+    val priceUsd: Double,
+    val change24hPct: Double,
+    val sparkline: List<Float>,
+    val isLive: Boolean
+)
+
+data class NewsHeadline(
+    val title: String,
+    val summary: String,
+    val publishedAt: String,
+    val source: String = "Franceinfo",
+    val link: String = "",
+    val isLive: Boolean = false
+)
+
+data class TranslationQuery(
+    val sourceText: String,
+    val sourceLang: String,
+    val targetLang: String,
+    val targetLangLabel: String
+)
+
+data class TranslationResult(
+    val sourceText: String,
+    val translatedText: String,
+    val sourceLang: String,
+    val targetLang: String,
+    val targetLangLabel: String,
+    val pronunciationHint: String? = null,
+    val isLive: Boolean = false
+)
+
 /**
- * Zero-API-Key Live Internet Data Service for Qelya Android v0.5.0.
+ * Zero-API-Key Live Internet Data Service for Qelya Android v0.7.0.
  *
  * Uses OkHttp with strict short timeouts and graceful offline fallback:
  * 1. Live Weather via Open-Meteo Geocoding + Forecast API (any city worldwide)
- * 2. Live Knowledge via French Wikipedia REST API (`User-Agent: QelyaAndroid/0.5.0`)
+ * 2. Live Knowledge via French Wikipedia REST API (`User-Agent: QelyaAndroid/0.7.0`)
  * 3. Live ECB FX Rates via Frankfurter API (memory + local store cache)
+ * 4. Live Crypto & Markets via CoinGecko Public API (4s timeout, 5-min cache)
+ * 5. Live French News via Franceinfo RSS XML feed (4s timeout)
+ * 6. Live Translator via MyMemory API (3.5s timeout + offline FR↔EN/ES/DE/IT/JA/AR dictionary)
  */
 class QelyaLiveDataService(
     private val client: OkHttpClient = defaultHttpClient(),
@@ -37,6 +76,12 @@ class QelyaLiveDataService(
 
     @Volatile
     private var cachedFxFetchedAtMs: Long = 0L
+
+    @Volatile
+    private var cachedMarkets: List<MarketAsset>? = null
+
+    @Volatile
+    private var cachedMarketsFetchedAtMs: Long = 0L
 
     fun seedCachedFx(rates: Map<String, Double>, date: String) {
         if (rates.isNotEmpty()) {
@@ -53,6 +98,8 @@ class QelyaLiveDataService(
     }
 
     fun currentFxSnapshot(): FxRateSnapshot = cachedFx ?: FxRateSnapshot()
+
+    fun currentMarketsSnapshot(): List<MarketAsset> = cachedMarkets ?: offlineFallbackMarkets()
 
     // MARK: - 1. Live Weather (Open-Meteo)
 
@@ -130,27 +177,104 @@ class QelyaLiveDataService(
         return existing ?: FxRateSnapshot()
     }
 
-    private fun executeGet(url: String): String? {
+    // MARK: - 4. Live Crypto & Markets (CoinGecko Free Public API, 4s timeout, 5-min cache)
+
+    suspend fun fetchLiveMarkets(forceRefresh: Boolean = false): List<MarketAsset> {
+        val now = System.currentTimeMillis()
+        val existing = cachedMarkets
+        if (!forceRefresh && existing != null && existing.any { it.isLive } &&
+            (now - cachedMarketsFetchedAtMs) < MARKETS_CACHE_TTL_MS
+        ) {
+            return existing
+        }
+        if (!enableNetwork) return existing ?: offlineFallbackMarkets()
+
+        val live = withContext(Dispatchers.IO) {
+            runCatching {
+                val url = "https://api.coingecko.com/api/v3/simple/price" +
+                    "?ids=bitcoin,ethereum,solana&vs_currencies=eur,usd&include_24hr_change=true"
+                val body = executeGet(url, timeoutMs = 4000L) ?: return@runCatching null
+                parseCoinGeckoMarketsJson(body).takeIf { it.isNotEmpty() }
+            }.getOrNull()
+        }
+        if (live != null) {
+            cachedMarkets = live
+            cachedMarketsFetchedAtMs = now
+            return live
+        }
+        return existing ?: offlineFallbackMarkets()
+    }
+
+    // MARK: - 5. Live French News (Franceinfo RSS, 4s timeout)
+
+    suspend fun fetchLiveNews(maxItems: Int = 6): List<NewsHeadline> {
+        if (!enableNetwork) return offlineFallbackNews().take(maxItems)
+        val live = withContext(Dispatchers.IO) {
+            runCatching {
+                val xml = executeGet(
+                    url = "https://www.francetvinfo.fr/titres.rss",
+                    accept = "application/rss+xml, application/xml, text/xml",
+                    timeoutMs = 4000L
+                ) ?: return@runCatching null
+                parseFranceinfoRssXml(xml, maxItems = maxItems).takeIf { it.isNotEmpty() }
+            }.getOrNull()
+        }
+        return live ?: offlineFallbackNews().take(maxItems)
+    }
+
+    // MARK: - 6. Live Translator (MyMemory API, 3.5s timeout + offline dictionary)
+
+    suspend fun fetchLiveTranslation(rawQuery: String): TranslationResult {
+        val parsed = parseTranslationIntent(rawQuery)
+        if (!enableNetwork || parsed.sourceText.isBlank()) {
+            return offlineFallbackTranslation(parsed)
+        }
+        val live = withContext(Dispatchers.IO) {
+            runCatching {
+                val encodedQ = URLEncoder.encode(parsed.sourceText, "UTF-8")
+                val langPair = "${parsed.sourceLang}|${parsed.targetLang}"
+                val url = "https://api.mymemory.translated.net/get?q=$encodedQ&langpair=$langPair"
+                val body = executeGet(url, timeoutMs = 3500L) ?: return@runCatching null
+                parseMyMemoryJson(body, parsed)
+            }.getOrNull()
+        }
+        return live ?: offlineFallbackTranslation(parsed)
+    }
+
+    private fun executeGet(
+        url: String,
+        accept: String = "application/json",
+        timeoutMs: Long? = null
+    ): String? {
+        val activeClient = if (timeoutMs != null) {
+            client.newBuilder()
+                .callTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+                .readTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+                .build()
+        } else {
+            client
+        }
         val request = Request.Builder()
             .url(url)
             .header("User-Agent", USER_AGENT)
-            .header("Accept", "application/json")
+            .header("Accept", accept)
             .get()
             .build()
-        client.newCall(request).execute().use { response ->
+        activeClient.newCall(request).execute().use { response ->
             if (!response.isSuccessful) return null
             return response.body?.string()?.takeIf { it.isNotBlank() }
         }
     }
 
     companion object {
-        const val USER_AGENT = "QelyaAndroid/0.6.0 (https://qelya.app)"
+        const val USER_AGENT = "QelyaAndroid/0.7.0 (https://qelya.app)"
         private const val FX_CACHE_TTL_MS = 6 * 60 * 60 * 1000L // 6 hours
+        private const val MARKETS_CACHE_TTL_MS = 5 * 60 * 1000L // 5 minutes
 
         fun defaultHttpClient(): OkHttpClient = OkHttpClient.Builder()
             .connectTimeout(3, TimeUnit.SECONDS)
             .readTimeout(3500, TimeUnit.MILLISECONDS)
-            .callTimeout(4500, TimeUnit.MILLISECONDS)
+            .callTimeout(4000, TimeUnit.MILLISECONDS)
             .build()
 
         // MARK: - Pure Parsers (100% Unit-Testable)
@@ -590,6 +714,423 @@ class QelyaLiveDataService(
                 }
             }
         }
+
+        // MARK: - 4. CoinGecko Crypto & Markets Parser + Offline Fallback
+
+        fun parseCoinGeckoMarketsJson(json: String): List<MarketAsset> {
+            val root = JSONObject(json)
+            val specs = listOf(
+                Triple("bitcoin", "BTC", "Bitcoin"),
+                Triple("ethereum", "ETH", "Ethereum"),
+                Triple("solana", "SOL", "Solana")
+            )
+            val assets = mutableListOf<MarketAsset>()
+            specs.forEach { (id, symbol, name) ->
+                val obj = root.optJSONObject(id) ?: return@forEach
+                val eur = obj.optDouble("eur", Double.NaN)
+                val usd = obj.optDouble("usd", Double.NaN)
+                if (eur.isNaN() && usd.isNaN()) return@forEach
+                val resolvedEur = if (!eur.isNaN()) eur else usd / 1.08
+                val resolvedUsd = if (!usd.isNaN()) usd else eur * 1.08
+                val change = obj.optDouble("eur_24h_change", obj.optDouble("usd_24h_change", 0.0))
+                val safeChange = if (change.isNaN()) 0.0 else change
+                assets.add(
+                    MarketAsset(
+                        symbol = symbol,
+                        name = name,
+                        priceEur = resolvedEur,
+                        priceUsd = resolvedUsd,
+                        change24hPct = safeChange,
+                        sparkline = buildSparklineFromChange(resolvedEur, safeChange, symbol),
+                        isLive = true
+                    )
+                )
+            }
+            return assets
+        }
+
+        fun offlineFallbackMarkets(): List<MarketAsset> = listOf(
+            MarketAsset(
+                symbol = "BTC",
+                name = "Bitcoin",
+                priceEur = 88_420.0,
+                priceUsd = 95_680.0,
+                change24hPct = 2.45,
+                sparkline = listOf(86_100f, 86_480f, 87_020f, 86_850f, 87_590f, 88_040f, 88_420f),
+                isLive = false
+            ),
+            MarketAsset(
+                symbol = "ETH",
+                name = "Ethereum",
+                priceEur = 3_180.0,
+                priceUsd = 3_440.0,
+                change24hPct = 1.62,
+                sparkline = listOf(3_110f, 3_135f, 3_120f, 3_150f, 3_162f, 3_170f, 3_180f),
+                isLive = false
+            ),
+            MarketAsset(
+                symbol = "SOL",
+                name = "Solana",
+                priceEur = 184.50,
+                priceUsd = 199.60,
+                change24hPct = -0.84,
+                sparkline = listOf(188.2f, 187.4f, 186.9f, 187.8f, 185.6f, 185.1f, 184.5f),
+                isLive = false
+            )
+        )
+
+        private fun buildSparklineFromChange(currentPrice: Double, change24hPct: Double, seedKey: String): List<Float> {
+            val safePrice = if (currentPrice > 0.0) currentPrice else 100.0
+            val startPrice = safePrice / (1.0 + (change24hPct / 100.0).coerceIn(-0.45, 0.80))
+            val seedOffset = (seedKey.hashCode() and 0x7) * 0.0025
+            val wave = listOf(0.0, 0.18, 0.31, 0.46, 0.67, 0.84, 1.0)
+            val jitter = listOf(0.0, -0.004 + seedOffset, 0.006 - seedOffset, -0.003, 0.005, -0.002, 0.0)
+            return wave.indices.map { idx ->
+                val base = startPrice + (safePrice - startPrice) * wave[idx]
+                (base * (1.0 + jitter[idx])).toFloat()
+            }
+        }
+
+        // MARK: - 5. Franceinfo RSS XML Parser + Offline Fallback
+
+        fun parseFranceinfoRssXml(xml: String, maxItems: Int = 6): List<NewsHeadline> {
+            val itemRegex = Regex("""<item\b[^>]*>(.*?)</item>""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
+            val results = mutableListOf<NewsHeadline>()
+            for (match in itemRegex.findAll(xml)) {
+                if (results.size >= maxItems) break
+                val block = match.groupValues[1]
+                val title = cleanXmlText(extractXmlTag(block, "title"))
+                if (title.isBlank()) continue
+                val rawDesc = cleanXmlText(extractXmlTag(block, "description"))
+                    .replace(Regex("""<[^>]+>"""), " ")
+                    .replace(Regex("""\s+"""), " ")
+                    .trim()
+                val pubDate = formatRssPubDate(cleanXmlText(extractXmlTag(block, "pubDate")))
+                val link = cleanXmlText(extractXmlTag(block, "link"))
+                results.add(
+                    NewsHeadline(
+                        title = title,
+                        summary = rawDesc.ifBlank { "Dépêche Franceinfo en direct." }.take(180),
+                        publishedAt = pubDate.ifBlank { "À la une" },
+                        source = "Franceinfo",
+                        link = link,
+                        isLive = true
+                    )
+                )
+            }
+            return results
+        }
+
+        fun offlineFallbackNews(): List<NewsHeadline> = listOf(
+            NewsHeadline(
+                title = "Transports en Île-de-France : déploiement accéléré des rames automatiques sur la ligne 14",
+                summary = "La fréquence est renforcée aux heures de pointe pour absorber les reports de trafic du RER A.",
+                publishedAt = "Aujourd'hui · 11h40",
+                source = "Franceinfo · Hors ligne",
+                isLive = false
+            ),
+            NewsHeadline(
+                title = "IA souveraine en Europe : de nouveaux centres de calcul bas carbone annoncés en France",
+                summary = "Plusieurs laboratoires européens mutualisent des capacités de calcul alimentées par une électricité décarbonée.",
+                publishedAt = "Aujourd'hui · 10h15",
+                source = "Franceinfo · Hors ligne",
+                isLive = false
+            ),
+            NewsHeadline(
+                title = "Économie : la BCE maintient une trajectoire prudente sur les taux directeurs",
+                summary = "L'inflation en zone euro poursuit sa stabilisation autour de la cible de 2 % selon les derniers indicateurs.",
+                publishedAt = "Aujourd'hui · 09h30",
+                source = "Franceinfo · Hors ligne",
+                isLive = false
+            ),
+            NewsHeadline(
+                title = "Météo : temps variable sur la moitié nord, douceur marquée près de la Méditerranée",
+                summary = "Quelques averses éparses sont attendues en fin d'après-midi sur le bassin parisien avant un retour au sec.",
+                publishedAt = "Aujourd'hui · 08h20",
+                source = "Franceinfo · Hors ligne",
+                isLive = false
+            )
+        )
+
+        private fun extractXmlTag(block: String, tagName: String): String {
+            val regex = Regex("""<$tagName\b[^>]*>(.*?)</$tagName>""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
+            return regex.find(block)?.groupValues?.getOrNull(1).orEmpty()
+        }
+
+        private fun cleanXmlText(raw: String): String {
+            var text = raw.trim()
+            if (text.startsWith("<![CDATA[") && text.endsWith("]]>")) {
+                text = text.removePrefix("<![CDATA[").removeSuffix("]]>")
+            }
+            return text
+                .replace("&amp;", "&")
+                .replace("&quot;", "\"")
+                .replace("&#39;", "'")
+                .replace("&apos;", "'")
+                .replace("&lt;", "<")
+                .replace("&gt;", ">")
+                .replace("&nbsp;", " ")
+                .replace("&#x27;", "'")
+                .replace(Regex("""\s+"""), " ")
+                .trim()
+        }
+
+        private fun formatRssPubDate(raw: String): String {
+            if (raw.isBlank()) return "À la une"
+            val timeMatch = Regex("""(\d{2}):(\d{2})""").find(raw)
+            return if (timeMatch != null) {
+                "Aujourd'hui · ${timeMatch.groupValues[1]}h${timeMatch.groupValues[2]}"
+            } else {
+                raw.take(20)
+            }
+        }
+
+        // MARK: - 6. MyMemory Translator Parser + Offline Multi-Language Dictionary
+
+        private data class LanguageSpec(
+            val code: String,
+            val label: String,
+            val aliases: List<String>
+        )
+
+        private val SUPPORTED_LANGUAGES = listOf(
+            LanguageSpec("en", "Anglais", listOf("anglais", "english", "en")),
+            LanguageSpec("es", "Espagnol", listOf("espagnol", "spanish", "castillan", "es")),
+            LanguageSpec("de", "Allemand", listOf("allemand", "german", "deutsch", "de")),
+            LanguageSpec("it", "Italien", listOf("italien", "italian", "italiano", "it")),
+            LanguageSpec("ja", "Japonais", listOf("japonais", "japanese", "nihongo", "ja", "jp")),
+            LanguageSpec("ar", "Arabe", listOf("arabe", "arabic", "ar")),
+            LanguageSpec("fr", "Français", listOf("français", "francais", "french", "fr"))
+        )
+
+        fun parseTranslationIntent(rawQuery: String): TranslationQuery {
+            var cleaned = rawQuery.trim()
+            val lower = cleaned.lowercase(Locale.FRANCE)
+
+            var targetSpec = SUPPORTED_LANGUAGES.first() // Default: English
+            for (spec in SUPPORTED_LANGUAGES) {
+                val pattern = Regex(
+                    """(?i)\s+(?:en|vers|to|into|in)\s+(?:le\s+|l')?(?:${spec.aliases.joinToString("|")})\s*[?!.]*$"""
+                )
+                val match = pattern.find(cleaned)
+                if (match != null) {
+                    targetSpec = spec
+                    cleaned = cleaned.substring(0, match.range.first).trim()
+                    break
+                }
+            }
+
+            val prefixes = listOf(
+                "traduis-moi ", "traduis moi ", "traduire ", "traduis ", "traduction de ", "traduction ",
+                "comment dit-on ", "comment on dit ", "comment dire ", "translate "
+            )
+            val cleanedLower = cleaned.lowercase(Locale.FRANCE)
+            for (prefix in prefixes) {
+                if (cleanedLower.startsWith(prefix)) {
+                    cleaned = cleaned.substring(prefix.length).trim()
+                    break
+                }
+            }
+
+            val sourceText = cleaned.trim(' ', '"', '\'', '«', '»', '?', '!', ':', '.')
+            val sourceLang = if (targetSpec.code == "fr") "en" else "fr"
+            return TranslationQuery(
+                sourceText = sourceText.ifBlank { "Bonjour" },
+                sourceLang = sourceLang,
+                targetLang = targetSpec.code,
+                targetLangLabel = targetSpec.label
+            )
+        }
+
+        fun parseMyMemoryJson(json: String, query: TranslationQuery): TranslationResult? {
+            val root = JSONObject(json)
+            val responseData = root.optJSONObject("responseData") ?: return null
+            val translated = responseData.optString("translatedText", "").trim()
+            if (translated.isBlank() || translated.contains("MYMEMORY WARNING", ignoreCase = true)) {
+                return null
+            }
+            return TranslationResult(
+                sourceText = query.sourceText,
+                translatedText = cleanXmlText(translated),
+                sourceLang = query.sourceLang,
+                targetLang = query.targetLang,
+                targetLangLabel = query.targetLangLabel,
+                pronunciationHint = null,
+                isLive = true
+            )
+        }
+
+        fun offlineFallbackTranslation(query: TranslationQuery): TranslationResult {
+            val key = normalizePhraseKey(query.sourceText)
+            val entry = OFFLINE_PHRASE_DICT[key]?.get(query.targetLang)
+            if (entry != null) {
+                return TranslationResult(
+                    sourceText = query.sourceText,
+                    translatedText = entry.first,
+                    sourceLang = query.sourceLang,
+                    targetLang = query.targetLang,
+                    targetLangLabel = query.targetLangLabel,
+                    pronunciationHint = entry.second,
+                    isLive = false
+                )
+            }
+
+            // Word-by-word fallback for short phrases in offline mode
+            val words = key.split(Regex("""\s+""")).filter { it.isNotBlank() }
+            if (words.size in 2..6) {
+                val translatedWords = words.map { w ->
+                    OFFLINE_WORD_DICT[w]?.get(query.targetLang) ?: w
+                }
+                val joined = translatedWords.joinToString(" ")
+                if (!joined.equals(key, ignoreCase = true)) {
+                    return TranslationResult(
+                        sourceText = query.sourceText,
+                        translatedText = joined.replaceFirstChar { it.uppercase(Locale.US) },
+                        sourceLang = query.sourceLang,
+                        targetLang = query.targetLang,
+                        targetLangLabel = query.targetLangLabel,
+                        pronunciationHint = "Traduction hors ligne (dictionnaire embarqué)",
+                        isLive = false
+                    )
+                }
+            }
+
+            return TranslationResult(
+                sourceText = query.sourceText,
+                translatedText = "[${query.targetLangLabel}] ${query.sourceText}",
+                sourceLang = query.sourceLang,
+                targetLang = query.targetLang,
+                targetLangLabel = query.targetLangLabel,
+                pronunciationHint = "Mode hors ligne · Reconnectez-vous pour la traduction complète MyMemory",
+                isLive = false
+            )
+        }
+
+        private fun normalizePhraseKey(text: String): String = text
+            .lowercase(Locale.FRANCE)
+            .replace("’", "'")
+            .replace(Regex("""[?!.,;:]"""), "")
+            .replace(Regex("""\s+"""), " ")
+            .trim()
+
+        private val OFFLINE_PHRASE_DICT: Map<String, Map<String, Pair<String, String?>>> = mapOf(
+            "bonjour" to mapOf(
+                "en" to ("Hello" to "he-lo"),
+                "es" to ("Hola / Buenos días" to "o-la / bwe-nos di-as"),
+                "de" to ("Hallo / Guten Tag" to "ha-lo / gou-ten tak"),
+                "it" to ("Buongiorno" to "bwon-djor-no"),
+                "ja" to ("こんにちは" to "Konnichiwa"),
+                "ar" to ("مرحباً / السلام عليكم" to "Marhaban / As-salamu alaykum")
+            ),
+            "bonsoir" to mapOf(
+                "en" to ("Good evening" to "good iv-ning"),
+                "es" to ("Buenas noches" to "bwe-nas no-tches"),
+                "de" to ("Guten Abend" to "gou-ten a-bent"),
+                "it" to ("Buonasera" to "bwo-na-se-ra"),
+                "ja" to ("こんばんは" to "Konbanwa"),
+                "ar" to ("مساء الخير" to "Masa' al-khayr")
+            ),
+            "merci" to mapOf(
+                "en" to ("Thank you" to "thank you"),
+                "es" to ("Gracias" to "gra-sias"),
+                "de" to ("Danke" to "dan-ke"),
+                "it" to ("Grazie" to "gra-tsie"),
+                "ja" to ("ありがとうございます" to "Arigatō gozaimasu"),
+                "ar" to ("شكراً" to "Shukran")
+            ),
+            "merci beaucoup" to mapOf(
+                "en" to ("Thank you very much" to "thank you ve-ri mutch"),
+                "es" to ("Muchas gracias" to "mou-tchas gra-sias"),
+                "de" to ("Vielen Dank" to "fi-len dank"),
+                "it" to ("Grazie mille" to "gra-tsie mil-le"),
+                "ja" to ("どうもありがとうございます" to "Dōmo arigatō gozaimasu"),
+                "ar" to ("شكراً جزيلاً" to "Shukran jazilan")
+            ),
+            "s'il vous plaît" to mapOf(
+                "en" to ("Please" to "pliz"),
+                "es" to ("Por favor" to "por fa-vor"),
+                "de" to ("Bitte" to "bi-te"),
+                "it" to ("Per favore" to "per fa-vo-re"),
+                "ja" to ("お願いします" to "Onegaishimasu"),
+                "ar" to ("من فضلك" to "Min fadlik")
+            ),
+            "s'il vous plait" to mapOf(
+                "en" to ("Please" to "pliz"),
+                "es" to ("Por favor" to "por fa-vor"),
+                "de" to ("Bitte" to "bi-te"),
+                "it" to ("Per favore" to "per fa-vo-re"),
+                "ja" to ("お願いします" to "Onegaishimasu"),
+                "ar" to ("من فضلك" to "Min fadlik")
+            ),
+            "où est la gare" to mapOf(
+                "en" to ("Where is the train station?" to "wer iz the treyn stey-shun"),
+                "es" to ("¿Dónde está la estación?" to "don-de es-ta la es-ta-sion"),
+                "de" to ("Wo ist der Bahnhof?" to "vo ist der ban-hof"),
+                "it" to ("Dov'è la stazione?" to "do-ve la sta-tsio-ne"),
+                "ja" to ("駅はどこですか？" to "Eki wa doko desu ka?"),
+                "ar" to ("أين المحطة؟" to "Ayna al-mahatta?")
+            ),
+            "ou est la gare" to mapOf(
+                "en" to ("Where is the train station?" to "wer iz the treyn stey-shun"),
+                "es" to ("¿Dónde está la estación?" to "don-de es-ta la es-ta-sion"),
+                "de" to ("Wo ist der Bahnhof?" to "vo ist der ban-hof"),
+                "it" to ("Dov'è la stazione?" to "do-ve la sta-tsio-ne"),
+                "ja" to ("駅はどこですか？" to "Eki wa doko desu ka?"),
+                "ar" to ("أين المحطة؟" to "Ayna al-mahatta?")
+            ),
+            "l'addition s'il vous plaît" to mapOf(
+                "en" to ("The check, please" to "the tchek pliz"),
+                "es" to ("La cuenta, por favor" to "la kwen-ta por fa-vor"),
+                "de" to ("Die Rechnung, bitte" to "di rekh-noung bi-te"),
+                "it" to ("Il conto, per favore" to "il kon-to per fa-vo-re"),
+                "ja" to ("お会計をお願いします" to "Okaikei o onegaishimasu"),
+                "ar" to ("الحساب من فضلك" to "Al-hisab min fadlik")
+            ),
+            "bonne journée" to mapOf(
+                "en" to ("Have a nice day" to "hav a nays dey"),
+                "es" to ("Que tengas un buen día" to "ke ten-gas oun bwen di-a"),
+                "de" to ("Schönen Tag noch" to "cheu-nen tak nokh"),
+                "it" to ("Buona giornata" to "bwo-na djor-na-ta"),
+                "ja" to ("良い一日を" to "Yoi ichinichi o"),
+                "ar" to ("يوم سعيد" to "Yawm sa'id")
+            ),
+            "bonne journee" to mapOf(
+                "en" to ("Have a nice day" to "hav a nays dey"),
+                "es" to ("Que tengas un buen día" to "ke ten-gas oun bwen di-a"),
+                "de" to ("Schönen Tag noch" to "cheu-nen tak nokh"),
+                "it" to ("Buona giornata" to "bwo-na djor-na-ta"),
+                "ja" to ("良い一日を" to "Yoi ichinichi o"),
+                "ar" to ("يوم سعيد" to "Yawm sa'id")
+            ),
+            "je t'aime" to mapOf(
+                "en" to ("I love you" to "ay luv you"),
+                "es" to ("Te quiero" to "te kie-ro"),
+                "de" to ("Ich liebe dich" to "ikh li-be dikh"),
+                "it" to ("Ti amo" to "ti a-mo"),
+                "ja" to ("愛しています" to "Aishiteimasu"),
+                "ar" to ("أحبك" to "Uhibbuk")
+            ),
+            "hello" to mapOf(
+                "fr" to ("Bonjour" to null)
+            ),
+            "thank you" to mapOf(
+                "fr" to ("Merci" to null)
+            )
+        )
+
+        private val OFFLINE_WORD_DICT: Map<String, Map<String, String>> = mapOf(
+            "bonjour" to mapOf("en" to "hello", "es" to "hola", "de" to "hallo", "it" to "ciao", "ja" to "こんにちは", "ar" to "مرحباً"),
+            "merci" to mapOf("en" to "thank you", "es" to "gracias", "de" to "danke", "it" to "grazie", "ja" to "ありがとう", "ar" to "شكراً"),
+            "beaucoup" to mapOf("en" to "very much", "es" to "mucho", "de" to "sehr", "it" to "molto", "ja" to "どうも", "ar" to "جزيلاً"),
+            "café" to mapOf("en" to "coffee", "es" to "café", "de" to "Kaffee", "it" to "caffè", "ja" to "コーヒー", "ar" to "قهوة"),
+            "cafe" to mapOf("en" to "coffee", "es" to "café", "de" to "Kaffee", "it" to "caffè", "ja" to "コーヒー", "ar" to "قهوة"),
+            "eau" to mapOf("en" to "water", "es" to "agua", "de" to "Wasser", "it" to "acqua", "ja" to "水", "ar" to "ماء"),
+            "train" to mapOf("en" to "train", "es" to "tren", "de" to "Zug", "it" to "treno", "ja" to "電車", "ar" to "قطار"),
+            "hôtel" to mapOf("en" to "hotel", "es" to "hotel", "de" to "Hotel", "it" to "hotel", "ja" to "ホテル", "ar" to "فندق"),
+            "hotel" to mapOf("en" to "hotel", "es" to "hotel", "de" to "Hotel", "it" to "hotel", "ja" to "ホテル", "ar" to "فندق"),
+            "un" to mapOf("en" to "a", "es" to "un", "de" to "ein", "it" to "un", "ja" to "一つの", "ar" to "واحد"),
+            "une" to mapOf("en" to "a", "es" to "una", "de" to "eine", "it" to "una", "ja" to "一つの", "ar" to "واحدة")
+        )
 
         private fun formatIsoDayShort(isoDate: String, fallbackIndex: Int): String {
             return runCatching {

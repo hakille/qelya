@@ -18,8 +18,11 @@ pub use crate::connectors::{
 };
 pub use crate::hub::McpHub;
 pub use crate::live::{
-    fetch_frankfurter_fx_from_url, fetch_live_weather_from_endpoints, fetch_live_weather_open_meteo,
-    fetch_live_wikipedia_fr, fetch_live_wikipedia_from_base, get_fx_rates, FxRatesSnapshot,
+    fetch_frankfurter_fx_from_url, fetch_live_markets, fetch_live_markets_from_url,
+    fetch_live_news, fetch_live_news_from_url, fetch_live_weather_from_endpoints,
+    fetch_live_weather_open_meteo, fetch_live_wikipedia_fr, fetch_live_wikipedia_from_base,
+    get_fx_rates, http_get_json, http_get_text, http_post_json, is_live_network_enabled,
+    parse_rss_feed, FxRatesSnapshot, MarketAsset, MarketsSnapshot, NewsItem, NewsSnapshot,
     LIVE_HTTP_TIMEOUT, SUPPORTED_FX_CODES, XOF_PER_EUR_FIXED,
 };
 pub use crate::protocol::{
@@ -342,7 +345,7 @@ mod tests {
 
     fn spawn_one_shot_http_server(status: &str, body: String, delay_ms: u64) -> String {
         use std::io::{Read, Write};
-        use std::net::TcpListener;
+        use std::net::{Shutdown, TcpListener};
         use std::thread;
         use std::time::Duration;
 
@@ -351,8 +354,41 @@ mod tests {
         let status = status.to_string();
         thread::spawn(move || {
             if let Ok((mut stream, _)) = listener.accept() {
-                let mut req_buf = [0u8; 1024];
-                let _ = stream.read(&mut req_buf);
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                let mut req_bytes = Vec::with_capacity(1024);
+                let mut chunk = [0u8; 1024];
+                let mut expected_total: Option<usize> = None;
+                loop {
+                    match stream.read(&mut chunk) {
+                        Ok(0) => break,
+                        Ok(n) => {
+                            req_bytes.extend_from_slice(&chunk[..n]);
+                            if expected_total.is_none() {
+                                if let Some(sep) = req_bytes.windows(4).position(|w| w == b"\r\n\r\n") {
+                                    let head = String::from_utf8_lossy(&req_bytes[..sep]);
+                                    let content_len = head
+                                        .lines()
+                                        .find_map(|l| {
+                                            let (k, v) = l.split_once(':')?;
+                                            if k.trim().eq_ignore_ascii_case("content-length") {
+                                                v.trim().parse::<usize>().ok()
+                                            } else {
+                                                None
+                                            }
+                                        })
+                                        .unwrap_or(0);
+                                    expected_total = Some(sep + 4 + content_len);
+                                }
+                            }
+                            if let Some(target) = expected_total {
+                                if req_bytes.len() >= target {
+                                    break;
+                                }
+                            }
+                        }
+                        Err(_) => break,
+                    }
+                }
                 if delay_ms > 0 {
                     thread::sleep(Duration::from_millis(delay_ms));
                 }
@@ -362,6 +398,7 @@ mod tests {
                 );
                 let _ = stream.write_all(resp.as_bytes());
                 let _ = stream.flush();
+                let _ = stream.shutdown(Shutdown::Write);
             }
         });
         format!("http://{addr}")
@@ -501,5 +538,115 @@ mod tests {
             .unwrap();
         assert_eq!(fx_out.payload_json["base"], "EUR");
         assert_eq!(fx_out.payload_json["rates"]["XOF"], XOF_PER_EUR_FIXED);
+    }
+
+    #[test]
+    fn live_markets_coingecko_parser_and_offline_fallback() {
+        use std::time::Duration;
+
+        // 1. Offline reference in test mode never hits the network
+        let offline = fetch_live_markets();
+        assert!(!offline.live);
+        assert_eq!(offline.source, "markets_reference_offline");
+        assert_eq!(offline.assets.len(), 4);
+        assert_eq!(offline.assets[0].symbol, "BTC");
+        assert_eq!(offline.assets[3].symbol, "XAU");
+        for asset in &offline.assets {
+            assert_eq!(asset.sparkline.len(), 7);
+            assert!(asset.price_eur > 0.0 && asset.price_usd > 0.0);
+        }
+
+        // 2. Live CoinGecko JSON payload from local mock HTTP server
+        let mock_base = spawn_one_shot_http_server(
+            "200 OK",
+            json!({
+                "bitcoin": { "eur": 91250.45, "usd": 98550.49, "eur_24h_change": 3.25 },
+                "ethereum": { "eur": 3290.10, "usd": 3553.31, "eur_24h_change": -1.12 },
+                "solana": { "eur": 192.80, "usd": 208.22, "eur_24h_change": 4.88 }
+            })
+            .to_string(),
+            0,
+        );
+        let live = fetch_live_markets_from_url(
+            &format!("{mock_base}/simple/price"),
+            Duration::from_secs(2),
+        )
+        .expect("mock CoinGecko markets");
+        assert!(live.live);
+        assert_eq!(live.source, "coingecko");
+        assert_eq!(live.assets.len(), 4);
+        assert_eq!(live.assets[0].symbol, "BTC");
+        assert_eq!(live.assets[0].price_eur, 91_250.45);
+        assert_eq!(live.assets[0].change_24h_pct, 3.25);
+        assert_eq!(live.assets[1].symbol, "ETH");
+        assert_eq!(live.assets[2].symbol, "SOL");
+        assert_eq!(live.assets[3].symbol, "XAU");
+    }
+
+    #[test]
+    fn live_news_rss_and_atom_parser_handles_cdata_entities_and_offline_fallback() {
+        use std::time::Duration;
+
+        // 1. Offline editorial fallback in test mode
+        let offline = fetch_live_news();
+        assert!(!offline.live);
+        assert_eq!(offline.source, "editorial_offline_fallback");
+        assert!(offline.items.len() >= 4);
+
+        // 2. Live RSS feed with CDATA, HTML tags, and entities
+        let rss_xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0"><channel><title>Franceinfo</title>
+<item>
+  <title><![CDATA[Énergie &amp; climat : nouveau cap européen]]></title>
+  <description><![CDATA[<p>L&#039;Union européenne renforce ses interconnexions &laquo; vertes &raquo;.</p>]]></description>
+  <category>Économie</category>
+  <link>https://www.francetvinfo.fr/economie/energie.html</link>
+  <pubDate>Fri, 25 Dec 2026 10:00:00 +0100</pubDate>
+</item>
+<item>
+  <title>Tech : l&#233;g&#232;ret&#233; des assistants locaux</title>
+  <description>Une nouvelle génération d&apos;interfaces rapides.</description>
+  <link>https://www.francetvinfo.fr/tech/ia.html</link>
+</item>
+</channel></rss>"#;
+
+        let mock_rss = spawn_one_shot_http_server("200 OK", rss_xml.to_string(), 0);
+        let live = fetch_live_news_from_url(&format!("{mock_rss}/titres.rss"), Duration::from_secs(2))
+            .expect("mock RSS news");
+        assert!(live.live);
+        assert_eq!(live.source, "franceinfo_rss");
+        assert_eq!(live.items.len(), 2);
+        assert_eq!(live.items[0].title, "Énergie & climat : nouveau cap européen");
+        assert!(live.items[0].summary.contains("L'Union européenne"));
+        assert!(!live.items[0].summary.contains("<p>"));
+        assert_eq!(live.items[0].category, "Économie");
+        assert_eq!(live.items[1].title, "Tech : légèreté des assistants locaux");
+
+        // 3. Atom <entry> fallback with self-closing <link href="..."/>
+        let atom_xml = r#"<feed><entry><title>Atom Headline</title><summary>Résumé Atom</summary><link href="https://example.org/atom"/></entry></feed>"#;
+        let atom_items = parse_rss_feed(atom_xml, "AtomSource", 5);
+        assert_eq!(atom_items.len(), 1);
+        assert_eq!(atom_items[0].title, "Atom Headline");
+        assert_eq!(atom_items[0].url, "https://example.org/atom");
+    }
+
+    #[test]
+    fn http_post_json_sends_headers_and_parses_response() {
+        use std::time::Duration;
+
+        let mock_post = spawn_one_shot_http_server(
+            "200 OK",
+            json!({ "ok": true, "model": "gemini-2.5-flash" }).to_string(),
+            0,
+        );
+        let resp = http_post_json(
+            &format!("{mock_post}/v1/generate"),
+            &[("Authorization", "Bearer test-token")],
+            &json!({ "prompt": "bonjour" }),
+            Duration::from_secs(2),
+        )
+        .expect("mock HTTP POST JSON");
+        assert_eq!(resp["ok"], true);
+        assert_eq!(resp["model"], "gemini-2.5-flash");
     }
 }

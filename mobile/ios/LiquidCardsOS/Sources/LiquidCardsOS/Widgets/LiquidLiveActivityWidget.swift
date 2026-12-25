@@ -5,7 +5,7 @@ import SwiftUI
 import ActivityKit
 import WidgetKit
 
-// MARK: - Live Activity Attributes (`ActivityKit` — Qelya v0.5.0)
+// MARK: - Live Activity Attributes (`ActivityKit` — Qelya v0.7.0)
 
 public enum LiquidLiveActivityMode: String, Codable, Hashable, Sendable {
     case focusSprint
@@ -65,7 +65,7 @@ public struct LiquidActivityAttributes: ActivityAttributes {
     }
 }
 
-// MARK: - Dynamic Island & Lock Screen Live Activity Widget (`WidgetKit` — Qelya v0.5.0)
+// MARK: - Dynamic Island & Lock Screen Live Activity Widget (`WidgetKit` — Qelya v0.7.0)
 
 @available(iOS 17.0, *)
 public struct LiquidLiveActivityWidget: Widget {
@@ -81,7 +81,7 @@ public struct LiquidLiveActivityWidget: Widget {
             let accent = accentColor(for: context.state.toneRaw)
 
             return DynamicIsland {
-                // Expanded Dynamic Island — Qelya v0.5.0 Brand Header
+                // Expanded Dynamic Island — Qelya v0.7.0 Brand Header
                 DynamicIslandExpandedRegion(.leading) {
                     HStack(spacing: 6) {
                         QelyaMarkView(size: 16)
@@ -309,7 +309,7 @@ public struct LiquidLiveActivityWidget: Widget {
 }
 #endif
 
-// MARK: - Live Activity Lifecycle Coordinator (Qelya v0.5.0)
+// MARK: - Live Activity Lifecycle Coordinator (Qelya v0.7.0)
 
 @MainActor
 public final class LiquidLiveActivityManager {

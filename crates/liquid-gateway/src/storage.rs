@@ -47,6 +47,17 @@ pub struct SignedTransferRecord {
     pub settled_at: DateTime<Utc>,
 }
 
+/// Persistent smart note stored in [`QelyaStore`] and managed via `/api/v1/notes`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NoteRecord {
+    pub id: String,
+    pub text: String,
+    pub done: bool,
+    pub pinned: bool,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
 /// Storage configuration supporting zero-config in-memory launch and PostgreSQL 16 `DATABASE_URL` pools.
 #[derive(Debug, Clone)]
 pub struct StorageConfig {
@@ -101,7 +112,7 @@ impl StorageConfig {
     }
 }
 
-/// Core persistence trait for Qelya v0.5.0 card snapshots and signed transfer receipts.
+/// Core persistence trait for Qelya v0.7.0 card snapshots, signed transfer receipts, and smart notes.
 ///
 /// Implementing this trait for a PostgreSQL 16 pool (`sqlx::PgPool`) allows swapping the
 /// storage backend at startup without changing any Axum HTTP, WebSocket, or QUIC handler.
@@ -127,6 +138,24 @@ pub trait QelyaStore: Send + Sync {
 
     /// Lists up to `limit` most recent signed transfer receipts (newest first).
     fn list_transfer_receipts(&self, limit: usize) -> Vec<SignedTransferRecord>;
+
+    /// Lists all persisted smart notes (pinned first, then newest first).
+    fn list_notes(&self) -> Vec<NoteRecord>;
+
+    /// Creates and persists a new smart note.
+    fn create_note(&self, text: String, pinned: bool) -> NoteRecord;
+
+    /// Updates an existing smart note's text, done status, or pinned flag.
+    fn update_note(
+        &self,
+        id: &str,
+        text: Option<String>,
+        done: Option<bool>,
+        pinned: Option<bool>,
+    ) -> Option<NoteRecord>;
+
+    /// Deletes a smart note by ID, returning `true` when found and removed.
+    fn delete_note(&self, id: &str) -> bool;
 }
 
 struct InMemoryInner {
@@ -135,6 +164,8 @@ struct InMemoryInner {
     by_id: HashMap<String, PersistedCardRecord>,
     by_numeric_id: HashMap<u64, String>,
     transfers: VecDeque<SignedTransferRecord>,
+    notes: Vec<NoteRecord>,
+    next_note_seq: u64,
 }
 
 /// Thread-safe, zero-config in-memory [`QelyaStore`] backed by a bounded ring buffer.
@@ -153,6 +184,25 @@ impl InMemoryQelyaStore {
     #[must_use]
     fn with_postgres_hook(capacity: usize, postgres_url_configured: bool) -> Self {
         let cap = capacity.max(8);
+        let now = Utc::now();
+        let seeded_notes = vec![
+            NoteRecord {
+                id: "note_1".to_string(),
+                text: "Préparer les points clés de la réunion produit".to_string(),
+                done: false,
+                pinned: true,
+                created_at: now,
+                updated_at: now,
+            },
+            NoteRecord {
+                id: "note_2".to_string(),
+                text: "Vérifier l'horaire du TGV pour Lyon".to_string(),
+                done: false,
+                pinned: false,
+                created_at: now,
+                updated_at: now,
+            },
+        ];
         Self {
             inner: RwLock::new(InMemoryInner {
                 capacity: cap,
@@ -160,6 +210,8 @@ impl InMemoryQelyaStore {
                 by_id: HashMap::with_capacity(cap),
                 by_numeric_id: HashMap::with_capacity(cap),
                 transfers: VecDeque::with_capacity(cap),
+                notes: seeded_notes,
+                next_note_seq: 3,
             }),
             postgres_url_configured,
         }
@@ -255,6 +307,70 @@ impl QelyaStore for InMemoryQelyaStore {
             .cloned()
             .collect()
     }
+
+    fn list_notes(&self) -> Vec<NoteRecord> {
+        let guard = self.inner.read();
+        let mut out = guard.notes.clone();
+        out.sort_by(|a, b| {
+            b.pinned
+                .cmp(&a.pinned)
+                .then_with(|| a.done.cmp(&b.done))
+                .then_with(|| b.updated_at.cmp(&a.updated_at))
+        });
+        out
+    }
+
+    fn create_note(&self, text: String, pinned: bool) -> NoteRecord {
+        let mut guard = self.inner.write();
+        let id = format!("note_{}", guard.next_note_seq);
+        guard.next_note_seq += 1;
+        let now = Utc::now();
+        let note = NoteRecord {
+            id,
+            text,
+            done: false,
+            pinned,
+            created_at: now,
+            updated_at: now,
+        };
+        guard.notes.insert(0, note.clone());
+        if guard.notes.len() > 256 {
+            guard.notes.truncate(256);
+        }
+        note
+    }
+
+    fn update_note(
+        &self,
+        id: &str,
+        text: Option<String>,
+        done: Option<bool>,
+        pinned: Option<bool>,
+    ) -> Option<NoteRecord> {
+        let mut guard = self.inner.write();
+        let note = guard.notes.iter_mut().find(|n| n.id == id)?;
+        if let Some(new_text) = text {
+            let trimmed = new_text.trim();
+            if !trimmed.is_empty() {
+                note.text = trimmed.to_string();
+            }
+        }
+        if let Some(d) = done {
+            note.done = d;
+        }
+        if let Some(p) = pinned {
+            note.pinned = p;
+        }
+        note.updated_at = Utc::now();
+        Some(note.clone())
+    }
+
+    fn delete_note(&self, id: &str) -> bool {
+        let mut guard = self.inner.write();
+        let before = guard.notes.len();
+        guard.notes.retain(|n| n.id != id);
+        guard.notes.len() < before
+    }
 }
 
 /// Initializes the active [`QelyaStore`] from [`StorageConfig`].
@@ -334,5 +450,29 @@ mod tests {
         assert!(store.get_card("1").is_some()); // lookup by numeric card_id resolves pinned card
         assert!(store.get_card("2").is_none()); // oldest unpinned evicted
         assert!(store.get_card("10").is_some());
+    }
+
+    #[test]
+    fn in_memory_store_notes_crud_and_pin_ordering() {
+        let store = InMemoryQelyaStore::new(16);
+        let initial = store.list_notes();
+        assert_eq!(initial.len(), 2);
+        assert!(initial[0].pinned);
+
+        let created = store.create_note("Acheter du café".to_string(), false);
+        assert_eq!(created.text, "Acheter du café");
+        assert!(!created.done);
+        assert!(!created.pinned);
+
+        let updated = store
+            .update_note(&created.id, Some("Acheter du café en grains".to_string()), Some(true), Some(true))
+            .expect("note should exist");
+        assert_eq!(updated.text, "Acheter du café en grains");
+        assert!(updated.done);
+        assert!(updated.pinned);
+
+        assert!(store.delete_note(&created.id));
+        assert!(!store.delete_note(&created.id));
+        assert_eq!(store.list_notes().len(), 2);
     }
 }

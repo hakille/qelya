@@ -1,7 +1,7 @@
 # =============================================================================
-# Qelya v0.5.0 — Production Multi-Stage Dockerfile
+# Qelya v0.7.0 — Production Multi-Stage Dockerfile
 # Stage 1: Node 22 Vite/React SPA Build (apps/liquid-os-web)
-# Stage 2: Rust Release Build (liquid-gateway dual-stack HTTP/WS + QUIC/LCBP)
+# Stage 2: Rust Release Build (liquid-gateway HTTP/WS/SSE + QUIC/LCBP + LLM)
 # Stage 3: Hardened Minimal Debian Slim Runtime (:8080 TCP + :8443 UDP)
 # =============================================================================
 
@@ -42,8 +42,8 @@ RUN cargo build --release --locked --bin liquid-gateway
 FROM debian:bookworm-slim AS runtime
 
 LABEL org.opencontainers.image.title="Qelya Edge Gateway" \
-      org.opencontainers.image.description="Qelya v0.5.0 dual-stack HTTP/WS + QUIC/LCBP v0.1 Edge Gateway & Flagship Web OS" \
-      org.opencontainers.image.version="0.5.0" \
+      org.opencontainers.image.description="Qelya v0.7.0 Zero-Chrome Pure Intent OS — Dual-Stack HTTP/WS/SSE + QUIC/LCBP v0.1 Edge Gateway & Flagship Web OS" \
+      org.opencontainers.image.version="0.7.0" \
       org.opencontainers.image.vendor="Qelya" \
       org.opencontainers.image.source="https://github.com/hakille/qelya"
 

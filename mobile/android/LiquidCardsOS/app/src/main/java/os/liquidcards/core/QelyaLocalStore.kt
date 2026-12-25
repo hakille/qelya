@@ -74,6 +74,14 @@ data class CardHistoryEntry(
     val pinned: Boolean = false
 )
 
+data class QelyaNote(
+    val id: String,
+    val text: String,
+    val done: Boolean = false,
+    val pinned: Boolean = false,
+    val createdAtMs: Long = System.currentTimeMillis()
+)
+
 data class QelyaPersistedSnapshot(
     val checkingBalanceMinor: Long = DEFAULT_CHECKING_MINOR,
     val reservedBudgetMinor: Long = DEFAULT_RESERVED_MINOR,
@@ -92,7 +100,8 @@ data class QelyaPersistedSnapshot(
     val hapticsEnabled: Boolean = true,
     val spendingHistory: List<SpendingPoint> = defaultSpendingHistory(),
     val cachedFxRates: Map<String, Double> = emptyMap(),
-    val cachedFxDate: String = ""
+    val cachedFxDate: String = "",
+    val notes: List<QelyaNote> = defaultNotes()
 ) {
     val remainingToLiveMinor: Long
         get() = max(0L, checkingBalanceMinor - reservedBudgetMinor)
@@ -100,6 +109,23 @@ data class QelyaPersistedSnapshot(
     companion object {
         const val DEFAULT_CHECKING_MINOR = 184_250L
         const val DEFAULT_RESERVED_MINOR = 55_810L
+
+        fun defaultNotes(): List<QelyaNote> = listOf(
+            QelyaNote(
+                id = "note_default_1",
+                text = "Réserver les billets Shinkansen Tokyo → Kyoto",
+                done = false,
+                pinned = true,
+                createdAtMs = 1_766_600_000_000L
+            ),
+            QelyaNote(
+                id = "note_default_2",
+                text = "Valider la maquette Studio Design avec Camille",
+                done = false,
+                pinned = false,
+                createdAtMs = 1_766_590_000_000L
+            )
+        )
 
         fun defaultSpendingHistory(): List<SpendingPoint> = listOf(
             SpendingPoint("Lun", 2900L, "Transports"),
@@ -229,6 +255,20 @@ class QelyaLocalStore(
         root.put("cached_fx_rates", fxObj)
         root.put("cached_fx_date", snapshot.cachedFxDate)
 
+        val notesArr = JSONArray()
+        snapshot.notes.forEach { note ->
+            notesArr.put(
+                JSONObject().apply {
+                    put("id", note.id)
+                    put("text", note.text)
+                    put("done", note.done)
+                    put("pinned", note.pinned)
+                    put("created_at_ms", note.createdAtMs)
+                }
+            )
+        }
+        root.put("notes", notesArr)
+
         return root.toString()
     }
 
@@ -349,6 +389,29 @@ class QelyaLocalStore(
             }
         }
 
+        val notesList = if (root.has("notes")) {
+            val parsed = mutableListOf<QelyaNote>()
+            root.optJSONArray("notes")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val text = obj.optString("text", "").trim()
+                    if (text.isEmpty()) continue
+                    parsed.add(
+                        QelyaNote(
+                            id = obj.optString("id", "note_$i"),
+                            text = text,
+                            done = obj.optBoolean("done", false),
+                            pinned = obj.optBoolean("pinned", false),
+                            createdAtMs = obj.optLong("created_at_ms", 0L)
+                        )
+                    )
+                }
+            }
+            parsed
+        } else {
+            QelyaPersistedSnapshot.defaultNotes()
+        }
+
         return QelyaPersistedSnapshot(
             checkingBalanceMinor = root.optLong("checking_balance_minor", defaults.checkingBalanceMinor),
             reservedBudgetMinor = root.optLong("reserved_budget_minor", defaults.reservedBudgetMinor),
@@ -367,7 +430,8 @@ class QelyaLocalStore(
             hapticsEnabled = root.optBoolean("haptics_enabled", true),
             spendingHistory = if (spending.isNotEmpty()) spending else QelyaPersistedSnapshot.defaultSpendingHistory(),
             cachedFxRates = fxRates,
-            cachedFxDate = root.optString("cached_fx_date", "")
+            cachedFxDate = root.optString("cached_fx_date", ""),
+            notes = notesList
         )
     }
 

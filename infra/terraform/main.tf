@@ -1,5 +1,5 @@
 # =============================================================================
-# Qelya v0.5.0 — Global Multi-Region Infrastructure Blueprint (Terraform)
+# Qelya v0.7.0 — Global Multi-Region Infrastructure Blueprint (Terraform)
 # Active-Active Regional Cells + Managed PostgreSQL 16 (Data Residency) +
 # Global Anycast QUIC HTTP/3 & TCP Load Balancer
 # =============================================================================
@@ -102,7 +102,7 @@ locals {
 
   common_tags = {
     Project     = "qelya"
-    Version     = "0.5.0"
+    Version     = "0.7.0"
     Environment = var.environment
     ManagedBy   = "terraform"
   }
@@ -142,7 +142,7 @@ provider "aws" {
 # -----------------------------------------------------------------------------
 resource "aws_kms_key" "cell_data_key" {
   for_each                = local.active_cells
-  description             = "Qelya v0.5.0 KMS key for cell ${each.value.data_region} (${each.value.compliance})"
+  description             = "Qelya v0.7.0 KMS key for cell ${each.value.data_region} (${each.value.compliance})"
   deletion_window_in_days = 30
   enable_key_rotation     = true
 
@@ -156,7 +156,7 @@ resource "aws_kms_key" "cell_data_key" {
 resource "aws_db_parameter_group" "postgres16_qelya" {
   name        = "qelya-pg16-${var.environment}"
   family      = "postgres16"
-  description = "Qelya v0.5.0 PostgreSQL 16 parameters (RLS, SCRAM-SHA-256, strict SSL)"
+  description = "Qelya v0.7.0 PostgreSQL 16 parameters (RLS, SCRAM-SHA-256, strict SSL)"
 
   parameter {
     name  = "rds.force_ssl"

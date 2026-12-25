@@ -214,12 +214,18 @@ fun QelyaBrandMark(
 fun AmbientAuroraBackdrop(
     accentColor: Color,
     isCalmVoid: Boolean = false,
+    secondaryAccentColor: Color = LiquidTokens.Colors.OrbSapphire,
     modifier: Modifier = Modifier
 ) {
     val animatedAccent by animateColorAsState(
         targetValue = accentColor,
         animationSpec = tween(durationMillis = 620, easing = FastOutSlowInEasing),
         label = "ambientAuroraColor"
+    )
+    val animatedSecondary by animateColorAsState(
+        targetValue = secondaryAccentColor,
+        animationSpec = tween(durationMillis = 620, easing = FastOutSlowInEasing),
+        label = "ambientAuroraSecondary"
     )
     val breathTransition = rememberInfiniteTransition(label = "ambientAuroraBreath")
     val calmBreath by breathTransition.animateFloat(
@@ -294,13 +300,13 @@ fun AmbientAuroraBackdrop(
                     center = primaryCenter
                 )
 
-                // Secondary subtle side sheen for spatial depth
+                // Secondary subtle side sheen for spatial depth (e.g., Gold for Markets, Indigo for Notes)
                 val sideCenter = Offset(size.width * 0.86f, size.height * 0.16f)
-                val sideRadius = size.width * 0.50f
+                val sideRadius = size.width * 0.52f
                 drawCircle(
                     brush = Brush.radialGradient(
                         colors = listOf(
-                            LiquidTokens.Colors.OrbSapphire.copy(alpha = 0.08f),
+                            animatedSecondary.copy(alpha = 0.11f),
                             Color.Transparent
                         ),
                         center = sideCenter,

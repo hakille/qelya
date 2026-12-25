@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Root Zero-Chrome Pure Intent-First Canvas for Qelya v0.6.0 (iOS 17+ SwiftUI).
+/// Root Zero-Chrome Pure Intent-First Canvas for Qelya v0.7.0 (iOS 17+ SwiftUI).
 ///
 /// Architectural Pillars:
 /// - **Default Launch = Pure Empty Void (`ActiveSurface.empty`)**:
@@ -12,7 +12,7 @@ import SwiftUI
 /// - **Empty Resting State**: Centered procedural `QelyaLivingOrbView` (reacting to voice & intent loading,
 ///   tappable to speak) + single refined muted prompt `"Parlez ou écrivez pour afficher votre espace"`.
 /// - **Materialized Surface State**: Smooth `.opacity` + `.scale(scale: 0.96)` materialization of the exact
-///   requested full surface (`Bank`, `Timeline`, `Projects`, `Nearby`, or `Generated`) with smooth bottom fade.
+///   requested full surface (`Bank`, `Timeline`, `Projects`, `Nearby`, `Timer`, `Markets`, `Notes`, or `Generated`) with smooth bottom fade.
 /// - **Bottom Floating Input Dock**: `[L'Œil]` · `"Dis Qelya…"` · `[Mic / ↑]`.
 public struct LiquidSpatialShellView: View {
     @State private var store: LiquidCoreStore
@@ -251,6 +251,12 @@ public struct LiquidSpatialShellView: View {
                 ExecutionDeckMasterCard(store: store)
             case .nearby:
                 SpatialRadarMasterCard(store: store)
+            case .timer:
+                TimerSurfaceView(store: store)
+            case .markets:
+                MarketsSurfaceView(store: store)
+            case .notes:
+                NotesSurfaceView(store: store)
             case .generated(let card):
                 GeneratedSurfaceView(store: store, card: card)
             }

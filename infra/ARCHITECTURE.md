@@ -1,8 +1,8 @@
-# Architecture Internationale de Production — Qelya v0.5.0
+# Architecture Internationale de Production — Qelya v0.7.0
 
-> **Classification** : Document d'Architecture Technique & Sécurité (Principal Infrastructure Blueprint — Rust Core & `LCBP v0.1`)  
-> **Version** : `v0.5.0` (2026 — Production Multi-Régions)  
-> **Périmètre** : Topologie Edge Active-Active, PostgreSQL 16 & Souveraineté des Données, Authentification Zero-Trust, Observabilité Prometheus (`/api/v1/metrics`), Gouvernance IA (Meta Muse × Google A2UI 1.0 × MCP)
+> **Classification** : Document d'Architecture Technique & Sécurité (Principal Infrastructure Blueprint — Rust Core, SSE & `LCBP v0.1`)  
+> **Version** : `v0.7.0` (2026 — Zero-Chrome Pure Intent OS + Living Intelligence · Production Multi-Régions)  
+> **Périmètre** : Topologie Edge Active-Active, SSE Streaming & Pilote LLM Multi-Fournisseurs Optionnel (Gemini / OpenAI Rustls), Connecteurs Temps Réel (CoinGecko, Franceinfo RSS, Open-Meteo, Wikipédia, BCE), PostgreSQL 16 & Souveraineté des Données, Authentification Zero-Trust, Observabilité Prometheus (`/api/v1/metrics`), Gouvernance IA (Meta Muse × Google A2UI 1.0 × MCP)
 
 ---
 
@@ -185,6 +185,19 @@ sequenceDiagram
 | **2** | **Act-with-Undo (Exécution réversible)** | Exécute automatiquement les actions réversibles à faible/moyen risque (ex. geler une carte virtuelle, catégoriser, reporter une tâche). | Notification immédiate avec bouton **Annuler (Undo)** pendant `undo_window_seconds` | `rollback_payload` obligatoire dans `ai_action_audit_log` |
 | **3** | **Autonomous-within-Guardrails** | Exécution autonome dans des bornes cryptographiques strictes (`max_auto_amount_minor`, marchands autorisés, plafonds journaliers). | Biométrie exigée au-delà de `require_biometric_above_minor` | Audit immuable + kill-switch global instantané |
 
+### 4.3 Living Intelligence v0.7.0 — Pilote LLM Optionnel, SSE Streaming & Connecteurs Temps Réel
+
+- **Pilote LLM Multi-Fournisseurs (`crates/liquid-ai-router/src/llm.rs`)** :
+  - Client TLS pur Rust (**Rustls 0.23**, `#![forbid(unsafe_code)]`, aucune dépendance native lourde) piloté par variables d'environnement optionnelles : `GEMINI_API_KEY` (Gemini `generateContent` JSON structuré) ou `OPENAI_API_KEY` (+ `OPENAI_BASE_URL` / `QELYA_LLM_MODEL`), désactivé automatiquement en `#[cfg(test)]` et lorsque `QELYA_OFFLINE=1`.
+  - **Validation stricte `CardSchema`** : chaque réponse LLM est validée contre la grammaire de primitives atomiques (vérification des types, bornage des chaînes, rejet de champs non sûrs — zéro HTML/JS arbitraire). En l'absence de clé ou sur dépassement du délai (`5 s`), bascule instantanée vers le moteur local déterministe ; `GET /api/v1/health` expose `"llm_provider": "gemini" | "openai" | "local_engine"`.
+- **Pipeline SSE Progressif (`POST /api/v1/stream/intent`)** :
+  - Flux `text/event-stream` Axum émettant 4 étapes structurées (`understanding` 20 % → `live_data` 55 % → `composing` 85 % → `ready` 100 % avec l'`IntentResponse` complet, incluant `surface_directive` ∈ `{bank, timeline, projects, nearby, timer, markets, notes, clear}` et `surface_meta`).
+- **Connecteurs Temps Réel & Stockage Notes (`liquid-mcp/src/live.rs` + `QelyaStore`)** :
+  - `GET /api/v1/markets` : **CoinGecko** (`BTC`, `ETH`, `SOL`, `XAU`, timeout 3 s, cache TTL 5 min, fallback déterministe).
+  - `GET /api/v1/news` : **Franceinfo RSS** (parseur XML léger sans dépendance, timeout 3 s, cache TTL 10 min, fallback éditorial FR).
+  - `GET`/`POST`/`PATCH`/`DELETE /api/v1/notes` : coffre de notes intelligentes persistantes adossé à `QelyaStore` (capture instantanée via `« note : ... »`).
+  - Connecteurs complémentaires : **Open-Meteo** (météo mondiale), **Wikipédia FR REST**, **Frankfurter BCE FX** (`/api/v1/fx/rates`).
+
 ---
 
 ## 5. Exploitation, Déploiement & Migrations
@@ -199,11 +212,12 @@ Les scripts de `infra/migrations/` sont ordonnés lexicographiquement et montés
 4. `0004_ai_autonomy_permissions.sql` — `ai_autonomy_policies`, `ai_permission_requests`, `ai_action_audit_log`.
 5. `0005_mcp_proactive_signals.sql` — `mcp_servers`, `mcp_tool_grants`, `proactive_goals`, `proactive_pulses`.
 
-### 5.2 Chaîne CI/CD, Observabilité & Durcissement Conteneur (v0.5.0)
+### 5.2 Chaîne CI/CD, Observabilité & Durcissement Conteneur (v0.7.0)
 
 - **Pipelines GitHub Actions (`.github/workflows/`)** :
   - `ci.yml` : 3 jobs parallèles sur chaque push/PR vers `main` — `rust-core` (`cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, checks `#![no_std]`), `web-os` (Node 22 + `npm ci` + `npm run build`), `android-app` (JDK 21 + Android SDK 35 + Gradle 8.8 `testDebugUnitTest assembleDebug` + `apksigner verify` + upload APK).
   - `release-android.yml` : déclenché sur tag `v*` ou `workflow_dispatch`, compile et signe `Qelya-<tag>-android.apk`, calcule l'empreinte SHA-256 et publie automatiquement l'APK et son `.sha256` sur la GitHub Release.
-- **Image Multi-Étapes (`infra/Dockerfile`)** : compilation Vite/React 18 (`node:22-bookworm-slim`) → compilation Rust release (`rust:1-bookworm`) → runtime minimal (`debian:bookworm-slim`, utilisateur non-root `qelya` `uid=10001`, entrypoint `tini`, `HEALTHCHECK` sur `/api/v1/health`, système de fichiers racine en lecture seule en Docker Compose & Kubernetes).
-- **Observabilité & Autoscaling Kubernetes (`infra/k8s/deployment.yaml`, namespace `qelya`)** : image `ghcr.io/hakille/qelya-gateway:0.5.0`, annotations Prometheus (`prometheus.io/scrape: "true"`, `prometheus.io/port: "8080"`, `prometheus.io/path: "/api/v1/metrics"`), `HorizontalPodAutoscaler` de **3 à 50 réplicas** par cellule, `PodDisruptionBudget` (`minAvailable: 2`), sondes `startupProbe`, `readinessProbe` et `livenessProbe` sur `GET /api/v1/health:8080`, double exposition TCP `:8080` et UDP `:8443`.
-- **Infrastructure as Code (`infra/terraform/main.tf`)** : déploiement reproductible **Qelya v0.5.0** sur `["eu-west-3", "us-east-1", "ap-northeast-1", "af-south-1"]` avec chiffrement KMS régional, PostgreSQL 16 managé (`qelya_os`) et équilibreur de charge Global Anycast QUIC/HTTP3 (`qelya-anycast`).
+- **Image Multi-Étapes (`infra/Dockerfile`)** : compilation Vite/React 18 (`node:22-bookworm-slim`) → compilation Rust release (`rust:1-bookworm`) → runtime minimal (`debian:bookworm-slim`, `version="0.7.0"`, utilisateur non-root `qelya` `uid=10001`, entrypoint `tini`, `HEALTHCHECK` sur `/api/v1/health`, système de fichiers racine en lecture seule en Docker Compose & Kubernetes).
+- **Stack Locale & Variables LLM (`infra/docker-compose.yml`)** : PostgreSQL 16 + Redis 7 + `ghcr.io/hakille/qelya-gateway:0.7.0` avec transfert optionnel de `GEMINI_API_KEY`, `OPENAI_API_KEY`, `OPENAI_BASE_URL` et `QELYA_LLM_MODEL`.
+- **Observabilité & Autoscaling Kubernetes (`infra/k8s/deployment.yaml`, namespace `qelya`)** : image `ghcr.io/hakille/qelya-gateway:0.7.0`, références optionnelles `secretKeyRef` (`qelya-llm-secrets`, `optional: true`), annotations Prometheus (`prometheus.io/scrape: "true"`, `prometheus.io/port: "8080"`, `prometheus.io/path: "/api/v1/metrics"`), `HorizontalPodAutoscaler` de **3 à 50 réplicas** par cellule, `PodDisruptionBudget` (`minAvailable: 2`), sondes `startupProbe`, `readinessProbe` et `livenessProbe` sur `GET /api/v1/health:8080`, double exposition TCP `:8080` et UDP `:8443`.
+- **Infrastructure as Code (`infra/terraform/main.tf`)** : déploiement reproductible **Qelya v0.7.0** sur `["eu-west-3", "us-east-1", "ap-northeast-1", "af-south-1"]` avec chiffrement KMS régional, PostgreSQL 16 managé (`qelya_os`) et équilibreur de charge Global Anycast QUIC/HTTP3 (`qelya-anycast`).

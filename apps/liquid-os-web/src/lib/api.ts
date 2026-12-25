@@ -1,10 +1,16 @@
 import { parseLcbpBinary, parseLcbpHex } from './lcbp';
-import { cacheSharedCardLocally, loadCachedSharedCard } from './persistence';
+import {
+  cacheSharedCardLocally,
+  loadCachedSharedCard,
+  savePersistedNotes,
+} from './persistence';
 import {
   fallbackAddProject,
   fallbackBootstrap,
   fallbackControlSubscription,
+  fallbackCreateNote,
   fallbackCreateP2pChallenge,
+  fallbackDeleteNote,
   fallbackExecutePayment,
   fallbackFxRates,
   fallbackGetCardSnapshot,
@@ -13,7 +19,10 @@ import {
   fallbackIntent,
   fallbackLedgerJournal,
   fallbackLedgerTransfer,
+  fallbackMarkets,
   fallbackMutate,
+  fallbackNews,
+  fallbackNotesList,
   fallbackRoutineCreate,
   fallbackRoutineRun,
   fallbackRoutinesList,
@@ -24,6 +33,7 @@ import {
   fallbackSpendingAnalytics,
   fallbackTimelineAction,
   fallbackToggleProject,
+  fallbackUpdateNote,
   fallbackUpdatePreferences,
   fallbackVision,
 } from './offlineFallback';
@@ -45,15 +55,21 @@ import type {
   HealthStatusResponse,
   HistoryListResponse,
   IntentResponse,
+  IntentStreamEvent,
   LedgerJournalResponse,
   LedgerTransferPayload,
   LedgerTransferResponse,
+  MarketsResponse,
   McpCallResponse,
   McpListResponse,
   McpRegisterResponse,
   McpToggleResponse,
   MutateResponse,
   NewProjectPayload,
+  NewsResponse,
+  NoteDeleteResponse,
+  NoteMutationResponse,
+  NotesListResponse,
   P2pChallengeResponse,
   PayExecuteResponse,
   PermissionDecisionValue,
@@ -84,7 +100,7 @@ import type {
 export interface ApiResult<T> {
   data: T;
   live: boolean;
-  transport?: 'ws' | 'rest' | 'local';
+  transport?: 'ws' | 'rest' | 'sse' | 'local';
 }
 
 export function buildTelemetryLogFromHex(params: {
@@ -1326,6 +1342,272 @@ export async function apiFxRates(): Promise<ApiResult<FxRatesResponse>> {
     return { data: fallbackFxRates(), live: false, transport: 'local' };
   }
 }
+
+// ============================================================================
+// v0.7.0 Living Intelligence Clients: SSE Stream Intent, Markets, News & Notes
+// Strict zero-error contract: automatic seamless fallback on any network fault.
+// ============================================================================
+
+const STREAM_STAGE_LABELS: Record<string, string> = {
+  understanding: 'Analyse de votre intention…',
+  live_data: 'Données en direct…',
+  composing: 'Composition de l’interface…',
+  ready: 'Prêt',
+};
+
+function resolveCleanStageLabel(stage: string, serverLabel?: string): string {
+  if (serverLabel && serverLabel.trim()) {
+    const lower = serverLabel.toLowerCase();
+    if (!lower.includes('lcbp') && !lower.includes('wasm') && !lower.includes('tier ')) {
+      return serverLabel.trim();
+    }
+  }
+  return STREAM_STAGE_LABELS[stage] ?? 'Composition de l’interface…';
+}
+
+/**
+ * Progressive SSE Streaming Intent Client (`POST /api/v1/stream/intent`).
+ * - Streams `text/event-stream` chunks progressively (`understanding` -> `live_data` -> `composing` -> `ready`)
+ *   and invokes `onStage` in real time so `QelyaLivingOrb` displays live synthesis captions.
+ * - Seamlessly falls back to `POST /api/v1/intent` and finally deterministic local fallback
+ *   so zero console errors or unhandled HTTP errors ever surface.
+ */
+export async function apiStreamIntent(
+  input: string,
+  options?: {
+    activeCardId?: number;
+    onStage?: (event: IntentStreamEvent) => void;
+    timeoutMs?: number;
+  }
+): Promise<ApiResult<IntentResponse>> {
+  const payload: Record<string, unknown> = { input };
+  if (options?.activeCardId !== undefined) {
+    payload.active_card_id = options.activeCardId;
+  }
+
+  const emitStage = (stage: string, label?: string, progressPct = 20, response?: IntentResponse) => {
+    try {
+      options?.onStage?.({
+        stage,
+        label: resolveCleanStageLabel(stage, label),
+        progress_pct: progressPct,
+        response,
+      });
+    } catch {
+      // Isolate UI callback errors
+    }
+  };
+
+  emitStage('understanding', STREAM_STAGE_LABELS.understanding, 18);
+
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), options?.timeoutMs ?? 8000);
+
+  try {
+    const res = await fetch('/api/v1/stream/intent', {
+      method: 'POST',
+      signal: controller.signal,
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'text/event-stream',
+      },
+      body: JSON.stringify(payload),
+    });
+
+    const contentType = res.headers.get('content-type') ?? '';
+    if (res.ok && contentType.includes('text/event-stream') && res.body) {
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder('utf-8');
+      let buffer = '';
+      let readyResponse: IntentResponse | null = null;
+
+      const processBlock = (rawBlock: string) => {
+        const lines = rawBlock.split(/\r?\n/);
+        let eventName = '';
+        const dataLines: string[] = [];
+
+        for (const line of lines) {
+          if (line.startsWith('event:')) {
+            eventName = line.slice(6).trim();
+          } else if (line.startsWith('data:')) {
+            dataLines.push(line.slice(5).trim());
+          }
+        }
+
+        if (dataLines.length === 0) return;
+        const dataRaw = dataLines.join('\n');
+        if (!dataRaw || dataRaw === '[DONE]') return;
+
+        try {
+          const parsed = JSON.parse(dataRaw) as Partial<IntentStreamEvent> & {
+            response?: IntentResponse;
+            card?: CardSchema;
+          };
+          const stage = parsed.stage || eventName || 'composing';
+          const pct = typeof parsed.progress_pct === 'number' ? parsed.progress_pct : 55;
+          const resp = parsed.response ?? (parsed.card ? (parsed as unknown as IntentResponse) : undefined);
+          emitStage(stage, parsed.label, pct, resp);
+          if (resp && resp.card) {
+            readyResponse = resp;
+          }
+        } catch {
+          // Ignore malformed keep-alive or partial comment frames
+        }
+      };
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+
+        let boundaryIdx = buffer.search(/\r?\n\r?\n/);
+        while (boundaryIdx !== -1) {
+          const block = buffer.slice(0, boundaryIdx);
+          const sepMatch = buffer.slice(boundaryIdx).match(/^\r?\n\r?\n/);
+          buffer = buffer.slice(boundaryIdx + (sepMatch ? sepMatch[0].length : 2));
+          if (block.trim()) {
+            processBlock(block);
+          }
+          boundaryIdx = buffer.search(/\r?\n\r?\n/);
+        }
+      }
+
+      if (buffer.trim()) {
+        processBlock(buffer);
+      }
+
+      if (readyResponse) {
+        return { data: readyResponse, live: true, transport: 'sse' };
+      }
+    }
+  } catch {
+    // Seamless fallback to REST /api/v1/intent and local engine below
+  } finally {
+    window.clearTimeout(timer);
+  }
+
+  emitStage('live_data', STREAM_STAGE_LABELS.live_data, 55);
+  try {
+    const restData = await fetchJsonWithTimeout<IntentResponse>(
+      '/api/v1/intent',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+      4500
+    );
+    emitStage('composing', STREAM_STAGE_LABELS.composing, 88);
+    emitStage('ready', STREAM_STAGE_LABELS.ready, 100, restData);
+    return { data: restData, live: true, transport: 'rest' };
+  } catch {
+    emitStage('composing', STREAM_STAGE_LABELS.composing, 88);
+    const localData = fallbackIntent(input);
+    emitStage('ready', STREAM_STAGE_LABELS.ready, 100, localData);
+    return { data: localData, live: false, transport: 'local' };
+  }
+}
+
+export async function apiGetMarkets(): Promise<ApiResult<MarketsResponse>> {
+  try {
+    const data = await fetchJsonWithTimeout<MarketsResponse>('/api/v1/markets', undefined, 3500);
+    if (data && Array.isArray(data.assets) && data.assets.length > 0) {
+      return { data, live: Boolean(data.live), transport: 'rest' };
+    }
+  } catch {
+    // Graceful offline fallback
+  }
+  return { data: fallbackMarkets(), live: false, transport: 'local' };
+}
+
+export async function apiGetNews(): Promise<ApiResult<NewsResponse>> {
+  try {
+    const data = await fetchJsonWithTimeout<NewsResponse>('/api/v1/news', undefined, 3500);
+    if (data && Array.isArray(data.items) && data.items.length > 0) {
+      return { data, live: Boolean(data.live), transport: 'rest' };
+    }
+  } catch {
+    // Graceful offline fallback
+  }
+  return { data: fallbackNews(), live: false, transport: 'local' };
+}
+
+export async function apiGetNotes(): Promise<ApiResult<NotesListResponse>> {
+  try {
+    const data = await fetchJsonWithTimeout<NotesListResponse>('/api/v1/notes', undefined, 3000);
+    if (data && Array.isArray(data.notes)) {
+      if (data.notes.length > 0) {
+        savePersistedNotes(data.notes);
+      }
+      return { data, live: true, transport: 'rest' };
+    }
+  } catch {
+    // Silent localStorage fallback
+  }
+  return { data: fallbackNotesList(), live: false, transport: 'local' };
+}
+
+export async function apiCreateNote(text: string, pinned = false): Promise<ApiResult<NoteMutationResponse>> {
+  try {
+    const data = await fetchJsonWithTimeout<NoteMutationResponse>(
+      '/api/v1/notes',
+      {
+        method: 'POST',
+        body: JSON.stringify({ text: text.trim(), pinned }),
+      },
+      3000
+    );
+    if (data && Array.isArray(data.notes)) {
+      savePersistedNotes(data.notes);
+      return { data, live: true, transport: 'rest' };
+    }
+  } catch {
+    // Silent localStorage fallback
+  }
+  return { data: fallbackCreateNote(text, pinned), live: false, transport: 'local' };
+}
+
+export async function apiUpdateNote(
+  id: string,
+  patch: { text?: string; done?: boolean; pinned?: boolean }
+): Promise<ApiResult<NoteMutationResponse>> {
+  try {
+    const data = await fetchJsonWithTimeout<NoteMutationResponse>(
+      `/api/v1/notes/${encodeURIComponent(id)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(patch),
+      },
+      3000
+    );
+    if (data && Array.isArray(data.notes)) {
+      savePersistedNotes(data.notes);
+      return { data, live: true, transport: 'rest' };
+    }
+  } catch {
+    // Silent localStorage fallback
+  }
+  return { data: fallbackUpdateNote(id, patch), live: false, transport: 'local' };
+}
+
+export async function apiDeleteNote(id: string): Promise<ApiResult<NoteDeleteResponse>> {
+  try {
+    const data = await fetchJsonWithTimeout<NoteDeleteResponse>(
+      `/api/v1/notes/${encodeURIComponent(id)}`,
+      {
+        method: 'DELETE',
+      },
+      3000
+    );
+    if (data && Array.isArray(data.notes)) {
+      savePersistedNotes(data.notes);
+      return { data, live: true, transport: 'rest' };
+    }
+  } catch {
+    // Silent localStorage fallback
+  }
+  return { data: fallbackDeleteNote(id), live: false, transport: 'local' };
+}
+
 
 
 

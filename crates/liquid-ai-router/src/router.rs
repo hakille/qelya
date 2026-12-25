@@ -32,7 +32,14 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::error::RouterError;
+use crate::llm::{detect_active_llm_provider, MultiProviderLlmDriver};
 use crate::provider::{ExternalLlmProvider, ExternalLlmRequest};
+use crate::templates::{
+    build_markets_surface_card, build_news_card, build_notes_surface_card, build_recipe_card,
+    build_timer_surface_card, build_translation_card, build_travel_card,
+    extract_note_capture_text, is_news_query, is_recipe_query, is_translation_query,
+    is_travel_query, parse_timer_intent,
+};
 use crate::vision::{
     encode_wire_frame, run_vision_pipeline, verified_pay_from_challenge, EncodedLcbpFrame,
     VisionSceneKind, VisionStreamResult,
@@ -53,12 +60,15 @@ pub enum RoutingTier {
 }
 
 /// Canonical surface directive values returned in [`RouterResult::surface_directive`]
-/// for Qelya v0.6.0 Pure Intent-First Zero-Chrome surface routing.
+/// for Qelya Pure Intent-First Zero-Chrome surface routing (v0.6.0 + v0.7.0).
 pub const SURFACE_BANK: &str = "bank";
 pub const SURFACE_TIMELINE: &str = "timeline";
 pub const SURFACE_PROJECTS: &str = "projects";
 pub const SURFACE_NEARBY: &str = "nearby";
 pub const SURFACE_CLEAR: &str = "clear";
+pub const SURFACE_TIMER: &str = "timer";
+pub const SURFACE_MARKETS: &str = "markets";
+pub const SURFACE_NOTES: &str = "notes";
 
 /// Complete output of a routed user intent, including validated [`CardSchema`] and real LCBP wire frames.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -73,6 +83,8 @@ pub struct RouterResult {
     pub summary: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub surface_directive: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub surface_meta: Option<Value>,
 }
 
 /// Orchestrator implementing the 3-Tier Hybrid AI Pipeline + MCP Hub + Proactive Sentinel for Liquid Cards OS.
@@ -89,13 +101,15 @@ pub struct AiRouter {
 
 impl AiRouter {
     /// Creates an [`AiRouter`] backed by the provided [`LedgerStore`], [`LsmRegistry`], and 32-byte LCBP AEAD key.
-    /// Automatically initializes a default [`McpHub`] and [`ProactiveSentinel`].
+    /// Automatically initializes a default [`McpHub`], [`ProactiveSentinel`], and optional env-configured LLM driver.
     #[must_use]
     pub fn new(
         ledger: Arc<dyn LedgerStore>,
         registry: Arc<LsmRegistry>,
         lcbp_key: [u8; 32],
     ) -> Self {
+        let external_provider = MultiProviderLlmDriver::from_env()
+            .map(|driver| Arc::new(driver) as Arc<dyn ExternalLlmProvider>);
         Self {
             ledger,
             registry,
@@ -104,8 +118,23 @@ impl AiRouter {
             lcbp_key,
             next_card_id: AtomicU64::new(10_000),
             next_frame_seq: AtomicU32::new(1),
-            external_provider: None,
+            external_provider,
         }
+    }
+
+    /// Reports the active LLM provider identifier (`"gemini"`, `"openai"`, or `"local_engine"`).
+    #[must_use]
+    pub fn active_llm_provider(&self) -> &'static str {
+        if let Some(provider) = &self.external_provider {
+            if provider.is_configured() {
+                match provider.provider_name() {
+                    "gemini" => return "gemini",
+                    "openai" => return "openai",
+                    _ => {}
+                }
+            }
+        }
+        detect_active_llm_provider().as_str()
     }
 
     /// Creates an [`AiRouter`] pre-loaded with the 3 default Ed25519-signed Wasmtime LSM plugins,
@@ -274,7 +303,7 @@ impl AiRouter {
             );
         }
 
-        // Step 0.6: Pure Intent-First Core Surface Directives (`bank`, `timeline`, `projects`, `nearby`)
+        // Step 0.6: Pure Intent-First Core Surface Directives (`bank`, `timeline`, `projects`, `nearby`, `timer`, `markets`, `notes`)
         if let Some(directive) = surface_directive {
             match directive {
                 SURFACE_BANK => {
@@ -289,8 +318,33 @@ impl AiRouter {
                 SURFACE_NEARBY => {
                     return self.handle_surface_nearby(prefs, card_id, started);
                 }
+                SURFACE_TIMER => {
+                    return self.handle_surface_timer(trimmed, card_id, started);
+                }
+                SURFACE_MARKETS => {
+                    return self.handle_surface_markets(card_id, started);
+                }
+                SURFACE_NOTES => {
+                    return self.handle_surface_notes(trimmed, card_id, started);
+                }
                 _ => {}
             }
+        }
+
+        // Step 0.65: Rich v0.7.0 Generative Templates (News, Translator, Travel Itinerary, Recipe)
+        // Checked before generic Knowledge/Calculator/Dining so `"voyage à Tokyo"`, `"traduis ... en ..."`,
+        // `"recette carbonara"`, and `"actualités"` synthesize their dedicated living templates cleanly.
+        if is_news_query(&tokens, &norm) {
+            return self.handle_v07_news(card_id, started);
+        }
+        if is_translation_query(&tokens, &norm) {
+            return self.handle_v07_translation(trimmed, card_id, started);
+        }
+        if is_travel_query(&tokens, &norm) {
+            return self.handle_v07_travel(trimmed, card_id, started);
+        }
+        if is_recipe_query(&tokens, &norm) {
+            return self.handle_v07_recipe(trimmed, card_id, started);
         }
 
         // Online enrichment check: if user asks specifically for live transit (`ticket metro`, `navigo`, `gare ...`, `rentrer chez moi`),
@@ -328,6 +382,7 @@ impl AiRouter {
                         matched_rule, fx.live
                     ),
                     surface_directive: None,
+                    surface_meta: None,
                 });
             }
         }
@@ -368,6 +423,7 @@ impl AiRouter {
                     matched_service_id: None,
                     summary: format!("Tier 0 reflex matched {}", reflex.matched_rule),
                     surface_directive: None,
+                    surface_meta: None,
                 });
             }
         }
@@ -491,6 +547,7 @@ impl AiRouter {
                                 resp.provider_name, resp.model_name
                             ),
                             surface_directive: None,
+                            surface_meta: None,
                         });
                     }
                 }
@@ -777,6 +834,7 @@ impl AiRouter {
             matched_service_id: None,
             summary: format!("Tier 1 P2P transfer TX_CHALLENGE to {recipient_name} ({amount_fmt})"),
             surface_directive: None,
+            surface_meta: None,
         })
     }
 
@@ -1031,6 +1089,7 @@ impl AiRouter {
                 "Tier 1 Wasmtime {SERVICE_BISTRO_PARIS} + TX_CHALLENGE for {merchant_name}"
             ),
             surface_directive: None,
+            surface_meta: None,
         })
     }
 
@@ -1258,6 +1317,7 @@ impl AiRouter {
             matched_service_id: Some(SERVICE_TRANSIT_PARIS.to_string()),
             summary: format!("Tier 1 Wasmtime {SERVICE_TRANSIT_PARIS} live transit + ticket"),
             surface_directive: None,
+            surface_meta: None,
         })
     }
 
@@ -1428,6 +1488,7 @@ impl AiRouter {
             matched_service_id: Some(SERVICE_RETAIL_ORACLE.to_string()),
             summary: format!("Tier 1 Wasmtime {SERVICE_RETAIL_ORACLE} comparison + TX_CHALLENGE"),
             surface_directive: None,
+            surface_meta: None,
         })
     }
 
@@ -1556,6 +1617,7 @@ impl AiRouter {
             matched_service_id: None,
             summary: format!("Tier 1 direct payment TX_CHALLENGE for {merchant_name} ({amount_fmt})"),
             surface_directive: None,
+            surface_meta: None,
         })
     }
 
@@ -1646,6 +1708,7 @@ impl AiRouter {
             matched_service_id: None,
             summary: "Tier 1 deterministic telegraphic fallback card".to_string(),
             surface_directive: None,
+            surface_meta: None,
         })
     }
 
@@ -1681,6 +1744,7 @@ impl AiRouter {
             matched_service_id: Some(server_id.to_string()),
             summary: format!("MCP {server_id}::{tool_name} compiled to native card"),
             surface_directive: None,
+            surface_meta: None,
         })
     }
 
@@ -1729,6 +1793,7 @@ impl AiRouter {
             matched_service_id: Some(SERVER_KNOWLEDGE_WIKI.to_string()),
             summary: format!("Knowledge synthesis compiled for '{query}'"),
             surface_directive: None,
+            surface_meta: None,
         })
     }
 
@@ -1786,6 +1851,7 @@ impl AiRouter {
                     matched_service_id: Some(SERVER_MEDIA_SPOTIFY.to_string()),
                     summary: "Spotify disconnected prompt card".to_string(),
                     surface_directive: None,
+                    surface_meta: None,
                 })
             }
             Err(other) => Err(other),
@@ -1826,6 +1892,7 @@ impl AiRouter {
             matched_service_id: None,
             summary: "Pure intent surface directive: clear".to_string(),
             surface_directive: Some(SURFACE_CLEAR.to_string()),
+            surface_meta: None,
         })
     }
 
@@ -1920,6 +1987,7 @@ impl AiRouter {
             matched_service_id: None,
             summary: "Pure intent surface directive: bank".to_string(),
             surface_directive: Some(SURFACE_BANK.to_string()),
+            surface_meta: None,
         })
     }
 
@@ -1990,6 +2058,7 @@ impl AiRouter {
             matched_service_id: None,
             summary: "Pure intent surface directive: timeline".to_string(),
             surface_directive: Some(SURFACE_TIMELINE.to_string()),
+            surface_meta: None,
         })
     }
 
@@ -2055,6 +2124,7 @@ impl AiRouter {
             matched_service_id: None,
             summary: "Pure intent surface directive: projects".to_string(),
             surface_directive: Some(SURFACE_PROJECTS.to_string()),
+            surface_meta: None,
         })
     }
 
@@ -2155,14 +2225,201 @@ impl AiRouter {
             matched_service_id: None,
             summary: "Pure intent surface directive: nearby".to_string(),
             surface_directive: Some(SURFACE_NEARBY.to_string()),
+            surface_meta: None,
+        })
+    }
+
+    fn handle_surface_timer(
+        &self,
+        raw_input: &str,
+        card_id: u64,
+        started: Instant,
+    ) -> Result<RouterResult, RouterError> {
+        let spec = parse_timer_intent(raw_input).unwrap_or(crate::templates::TimerIntentSpec {
+            duration_seconds: 300,
+            label: "Minuteur · 5 min".to_string(),
+            is_stopwatch: false,
+        });
+        let card = build_timer_surface_card(card_id, &spec);
+        CardValidator::validate(&card)?;
+        let encoded = self.encode_card_frame(&card, "Tier0(Surface:timer)")?;
+        Ok(RouterResult {
+            tier: RoutingTier::Tier0Reflex,
+            card,
+            lcbp_frames: vec![encoded],
+            issued_challenge: None,
+            wasm_executions: Vec::new(),
+            latency_us: started.elapsed().as_micros() as u64,
+            matched_service_id: None,
+            summary: format!(
+                "Pure intent surface directive: timer ({}s, stopwatch={})",
+                spec.duration_seconds, spec.is_stopwatch
+            ),
+            surface_directive: Some(SURFACE_TIMER.to_string()),
+            surface_meta: Some(json!({
+                "duration_seconds": spec.duration_seconds,
+                "label": spec.label,
+                "is_stopwatch": spec.is_stopwatch,
+            })),
+        })
+    }
+
+    fn handle_surface_markets(
+        &self,
+        card_id: u64,
+        started: Instant,
+    ) -> Result<RouterResult, RouterError> {
+        let (card, snap) = build_markets_surface_card(card_id);
+        CardValidator::validate(&card)?;
+        let encoded = self.encode_card_frame(&card, "Tier1(Surface:markets)")?;
+        Ok(RouterResult {
+            tier: RoutingTier::Tier1FastStructuring,
+            card,
+            lcbp_frames: vec![encoded],
+            issued_challenge: None,
+            wasm_executions: Vec::new(),
+            latency_us: started.elapsed().as_micros() as u64,
+            matched_service_id: Some("live.coingecko.markets".to_string()),
+            summary: format!(
+                "Pure intent surface directive: markets (live={}, assets={})",
+                snap.live,
+                snap.assets.len()
+            ),
+            surface_directive: Some(SURFACE_MARKETS.to_string()),
+            surface_meta: Some(json!({
+                "live": snap.live,
+                "source": snap.source,
+                "asset_count": snap.assets.len(),
+            })),
+        })
+    }
+
+    fn handle_surface_notes(
+        &self,
+        raw_input: &str,
+        card_id: u64,
+        started: Instant,
+    ) -> Result<RouterResult, RouterError> {
+        let captured = extract_note_capture_text(raw_input);
+        let card = build_notes_surface_card(card_id, captured.as_deref());
+        CardValidator::validate(&card)?;
+        let encoded = self.encode_card_frame(&card, "Tier0(Surface:notes)")?;
+        let surface_meta = captured
+            .as_ref()
+            .map(|text| json!({ "created_note_text": text }));
+        Ok(RouterResult {
+            tier: RoutingTier::Tier0Reflex,
+            card,
+            lcbp_frames: vec![encoded],
+            issued_challenge: None,
+            wasm_executions: Vec::new(),
+            latency_us: started.elapsed().as_micros() as u64,
+            matched_service_id: None,
+            summary: match &captured {
+                Some(t) => format!("Pure intent surface directive: notes (captured '{t}')"),
+                None => "Pure intent surface directive: notes".to_string(),
+            },
+            surface_directive: Some(SURFACE_NOTES.to_string()),
+            surface_meta,
+        })
+    }
+
+    fn handle_v07_news(
+        &self,
+        card_id: u64,
+        started: Instant,
+    ) -> Result<RouterResult, RouterError> {
+        let card = build_news_card(card_id);
+        CardValidator::validate(&card)?;
+        let encoded = self.encode_card_frame(&card, "Tier1(Template:news)")?;
+        Ok(RouterResult {
+            tier: RoutingTier::Tier1FastStructuring,
+            card,
+            lcbp_frames: vec![encoded],
+            issued_challenge: None,
+            wasm_executions: Vec::new(),
+            latency_us: started.elapsed().as_micros() as u64,
+            matched_service_id: Some("live.franceinfo.news".to_string()),
+            summary: "Editorial news card compiled".to_string(),
+            surface_directive: None,
+            surface_meta: None,
+        })
+    }
+
+    fn handle_v07_translation(
+        &self,
+        raw_input: &str,
+        card_id: u64,
+        started: Instant,
+    ) -> Result<RouterResult, RouterError> {
+        let card = build_translation_card(card_id, raw_input);
+        CardValidator::validate(&card)?;
+        let encoded = self.encode_card_frame(&card, "Tier0(Template:translation)")?;
+        Ok(RouterResult {
+            tier: RoutingTier::Tier0Reflex,
+            card,
+            lcbp_frames: vec![encoded],
+            issued_challenge: None,
+            wasm_executions: Vec::new(),
+            latency_us: started.elapsed().as_micros() as u64,
+            matched_service_id: None,
+            summary: "Translation card compiled".to_string(),
+            surface_directive: None,
+            surface_meta: None,
+        })
+    }
+
+    fn handle_v07_travel(
+        &self,
+        raw_input: &str,
+        card_id: u64,
+        started: Instant,
+    ) -> Result<RouterResult, RouterError> {
+        let card = build_travel_card(card_id, raw_input, &self.mcp_hub);
+        CardValidator::validate(&card)?;
+        let encoded = self.encode_card_frame(&card, "Tier1(Template:travel)")?;
+        Ok(RouterResult {
+            tier: RoutingTier::Tier1FastStructuring,
+            card,
+            lcbp_frames: vec![encoded],
+            issued_challenge: None,
+            wasm_executions: Vec::new(),
+            latency_us: started.elapsed().as_micros() as u64,
+            matched_service_id: Some(SERVER_WEATHER_GLOBAL.to_string()),
+            summary: "Multi-day travel itinerary card compiled".to_string(),
+            surface_directive: None,
+            surface_meta: None,
+        })
+    }
+
+    fn handle_v07_recipe(
+        &self,
+        raw_input: &str,
+        card_id: u64,
+        started: Instant,
+    ) -> Result<RouterResult, RouterError> {
+        let card = build_recipe_card(card_id, raw_input);
+        CardValidator::validate(&card)?;
+        let encoded = self.encode_card_frame(&card, "Tier0(Template:recipe)")?;
+        Ok(RouterResult {
+            tier: RoutingTier::Tier0Reflex,
+            card,
+            lcbp_frames: vec![encoded],
+            issued_challenge: None,
+            wasm_executions: Vec::new(),
+            latency_us: started.elapsed().as_micros() as u64,
+            matched_service_id: None,
+            summary: "Interactive recipe card compiled".to_string(),
+            surface_directive: None,
+            surface_meta: None,
         })
     }
 }
 
 /// Deterministically classifies whether a natural-language user intent requests displaying a
-/// core OS surface (`"bank"`, `"timeline"`, `"projects"`, `"nearby"`) or clearing the canvas
-/// (`"clear"`). Returns `None` for generative cards (Weather, Calculator/FX, Knowledge, Quiz,
-/// Payments, Dining search, Transit tickets, MCP apps, etc.).
+/// core OS surface (`"bank"`, `"timeline"`, `"projects"`, `"nearby"`, `"timer"`, `"markets"`, `"notes"`)
+/// or clearing the canvas (`"clear"`). Returns `None` for generative cards (Weather, Calculator/FX,
+/// News, Translator, Travel, Recipe, Knowledge, Quiz, Payments, Dining, Transit, MCP apps, etc.).
 #[must_use]
 pub fn detect_surface_directive(input: &str) -> Option<&'static str> {
     let trimmed = input.trim();
@@ -2177,6 +2434,7 @@ pub fn detect_surface_directive(input: &str) -> Option<&'static str> {
         || trimmed.starts_with("share:")
         || trimmed.starts_with("dismiss:")
         || trimmed.starts_with("open:")
+        || trimmed.starts_with("copy:")
         || trimmed.starts_with("virtual_card:")
         || trimmed.starts_with("price_alert:")
         || trimmed == "proactive.route.sheltered"
@@ -2205,12 +2463,35 @@ pub fn detect_surface_directive(input: &str) -> Option<&'static str> {
         return Some(SURFACE_CLEAR);
     }
 
-    // Guard generative transactional, computational, media, and specific app intents.
+    // 1.1 Timer / Pomodoro / Stopwatch surface (`minuteur 5 min`, `pomodoro`, `chrono`, `timer 10 minutes`, `compte à rebours`)
+    if parse_timer_intent(trimmed).is_some() {
+        return Some(SURFACE_TIMER);
+    }
+
+    // 1.2 Notes surface (`mes notes`, `note : acheter du café`, `écris une note ...`, `bloc-notes`)
+    // Checked BEFORE generic bill-split / knowledge only when NOT a bill split ("partager une note").
+    if !is_bill_split_query(&tokens) && is_notes_surface_query(trimmed, &tokens, &norm, &norm_clean) {
+        return Some(SURFACE_NOTES);
+    }
+
+    // 1.3 Markets & Crypto surface (`bitcoin`, `ethereum`, `crypto`, `bourse`, `marchés`, `cours du bitcoin`)
+    // Preserves curated Knowledge entity `"Bitcoin & Finance"` and FX conversions like `"100 usd en eur"`.
+    if !is_currency_conversion_hint(&tokens)
+        && is_markets_surface_query(&tokens, &norm, &norm_clean)
+    {
+        return Some(SURFACE_MARKETS);
+    }
+
+    // Guard generative transactional, computational, media, v0.7 templates, and specific app intents.
     if is_p2p_transfer_query(&tokens)
         || is_direct_pay_query(&tokens)
         || is_bill_split_query(&tokens)
         || is_specific_subscription_action(&tokens, &norm)
         || is_calculator_or_fx_query(&tokens, &norm)
+        || is_news_query(&tokens, &norm)
+        || is_translation_query(&tokens, &norm)
+        || is_travel_query(&tokens, &norm)
+        || is_recipe_query(&tokens, &norm)
         || is_quiz_query(&tokens, &norm)
         || is_knowledge_query(trimmed, &tokens, &norm)
         || is_email_query(&tokens, &norm)
@@ -2840,4 +3121,59 @@ fn is_currency_conversion_hint(tokens: &[&str]) -> bool {
         }
     }
     hits >= 2
+}
+
+fn is_notes_surface_query(raw: &str, tokens: &[&str], norm: &str, norm_clean: &str) -> bool {
+    if extract_note_capture_text(raw).is_some() {
+        return true;
+    }
+    if norm.contains("mes notes")
+        || norm.contains("bloc-notes")
+        || norm.contains("bloc notes")
+        || norm.contains("carnet de notes")
+        || norm.contains("my notes")
+        || matches!(norm_clean, "notes" | "note" | "blocnotes" | "carnet")
+    {
+        return true;
+    }
+    tokens
+        .iter()
+        .any(|&t| matches!(t, "bloc-notes" | "blocnotes" | "notepad"))
+}
+
+fn is_markets_surface_query(tokens: &[&str], norm: &str, norm_clean: &str) -> bool {
+    // Keep curated editorial entity `"Bitcoin & Finance"` routed to KnowledgeCard.
+    if norm.contains("bitcoin & finance") || norm.contains("bitcoin et finance") {
+        return false;
+    }
+    if norm.contains("cours du bitcoin")
+        || norm.contains("prix du bitcoin")
+        || norm.contains("cours bitcoin")
+        || norm.contains("cours crypto")
+        || norm.contains("cours eth")
+        || norm.contains("marches financiers")
+        || norm.contains("marches crypto")
+        || matches!(norm_clean, "marches" | "marche" | "markets" | "market" | "bourse" | "crypto" | "cryptos")
+    {
+        return true;
+    }
+    tokens.iter().any(|&t| {
+        matches!(
+            t,
+            "bitcoin"
+                | "btc"
+                | "ethereum"
+                | "eth"
+                | "solana"
+                | "sol"
+                | "crypto"
+                | "cryptos"
+                | "cryptomonnaie"
+                | "cryptomonnaies"
+                | "bourse"
+                | "marches"
+                | "markets"
+                | "cac40"
+        )
+    })
 }

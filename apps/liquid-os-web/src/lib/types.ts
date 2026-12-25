@@ -578,7 +578,23 @@ export interface BootstrapResponse {
   ai_audit_log?: AuditLogEntryDto[];
 }
 
-export type SurfaceDirective = 'bank' | 'timeline' | 'projects' | 'nearby' | 'clear';
+export type SurfaceDirective =
+  | 'bank'
+  | 'timeline'
+  | 'projects'
+  | 'nearby'
+  | 'timer'
+  | 'markets'
+  | 'notes'
+  | 'clear';
+
+export interface SurfaceMeta {
+  duration_seconds?: number;
+  label?: string;
+  is_stopwatch?: boolean;
+  created_note_id?: string;
+  created_note_text?: string;
+}
 
 export interface IntentResponse {
   card: CardSchema;
@@ -590,6 +606,7 @@ export interface IntentResponse {
   json_size_bytes: number;
   wasm_telemetry?: WasmTelemetry | null;
   surface_directive?: SurfaceDirective | null;
+  surface_meta?: SurfaceMeta | null;
 }
 
 export interface MutateResponse {
@@ -917,6 +934,7 @@ export interface HealthStatusResponse {
   service?: string;
   protocol?: string;
   version: string;
+  llm_provider?: 'gemini' | 'openai' | 'local_engine' | string;
   http_port?: number;
   quic_port?: number;
   ledger_balanced?: boolean;
@@ -1001,6 +1019,90 @@ export interface FxRatesResponse {
   updated_at: string;
   rates: Record<string, number>;
 }
+
+// ============================================================================
+// v0.7.0 Living Intelligence DTOs (exact contracts with liquid-gateway #123)
+// ============================================================================
+
+export type StreamStageName = 'understanding' | 'live_data' | 'composing' | 'ready';
+
+export interface IntentStreamEvent {
+  stage: StreamStageName | string;
+  label: string;
+  progress_pct: number;
+  response?: IntentResponse;
+}
+
+export interface MarketAssetDto {
+  id: string;
+  symbol: string;
+  name: string;
+  price_eur: number;
+  price_usd: number;
+  change_24h_pct: number;
+  sparkline: number[];
+}
+
+export interface MarketsResponse {
+  source: string;
+  live: boolean;
+  updated_at: string;
+  assets: MarketAssetDto[];
+}
+
+export interface NewsItemDto {
+  id: string;
+  title: string;
+  summary: string;
+  category: string;
+  source: string;
+  url: string;
+  published_at: string;
+}
+
+export interface NewsResponse {
+  source: string;
+  live: boolean;
+  updated_at: string;
+  items: NewsItemDto[];
+}
+
+export interface NoteRecord {
+  id: string;
+  text: string;
+  done: boolean;
+  pinned: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface NotesListResponse {
+  notes: NoteRecord[];
+  count: number;
+}
+
+export interface NoteMutationResponse {
+  note: NoteRecord;
+  notes: NoteRecord[];
+  count: number;
+}
+
+export interface NoteDeleteResponse {
+  deleted_id: string;
+  notes: NoteRecord[];
+  count: number;
+}
+
+export interface TimerUiState {
+  label: string;
+  totalSeconds: number;
+  remainingSeconds: number;
+  elapsedSeconds: number;
+  isRunning: boolean;
+  isStopwatch: boolean;
+  completed: boolean;
+}
+
 
 
 

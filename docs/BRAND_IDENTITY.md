@@ -1,6 +1,6 @@
-# Qelya v0.5.0 — Étude de Marque, Naming Juridique, Wake-Word & Identité Visuelle
+# Qelya v0.7.0 — Étude de Marque, Naming Juridique, Wake-Word & Identité Visuelle
 
-> **Objectif** : Définir pour **Qelya** (propulsé par notre moteur Rust Core 12 crates / protocole binaire `LCBP v0.1`) un nom de marque grand public **mémorable, chaleureux, futuriste, international**, naturellement prononçable au quotidien comme mot de déclenchement vocal (*« Dis Qelya » / « Hey Qelya »* façon *Siri*), et **juridiquement défendable** sur les marchés mondiaux (Classes de Nice **9** Logiciels/Apps, **36** Paiements/Fintech, **42** IA/SaaS).
+> **Objectif** : Définir pour **Qelya** (propulsé par notre moteur Rust Core 12 crates, SSE Streaming & protocole binaire `LCBP v0.1`) un nom de marque grand public **mémorable, chaleureux, futuriste, international**, naturellement prononçable au quotidien comme mot de déclenchement vocal (*« Dis Qelya » / « Hey Qelya »* façon *Siri*), et **juridiquement défendable** sur les marchés mondiaux (Classes de Nice **9** Logiciels/Apps, **36** Paiements/Fintech, **42** IA/SaaS).
 
 ---
 
@@ -57,27 +57,30 @@ Chaque finaliste ci-dessous a passé un premier screening web & App Store **sans
 | **Concept B** *(Orbe Vivant)* | **Activation Vocale « Dis Qelya » & Proactivité** | Boucle de verre liquide respirant doucement lors de l'écoute mains-libres ou à la matérialisation d'une carte éphémère. |
 | **Concept C** *(Emblème Industriel L'Œil)* | **Caméra Vision / Scanner Optique** | Alliance géométrique carte + diaphragme optique inspirée Dieter Rams / Braun pour la capture temps réel (addition, menu, affiche, produit). |
 
-### Charte de Marque Complète (v0.5.0)
+### Charte de Marque Complète (v0.7.0 — Zero-Chrome Pure Intent Canvas)
 - **Palette Propriétaire OLED** :
-  - *Obsidian Night* `#0A0F1D` (Fond OLED principal)
+  - *Obsidian Night* `#0A0F1D` (Fond OLED principal — toile pure au repos avec le seul **Orbe Vivant** `QelyaLivingOrb` et la capsule de commande flottante)
   - *Slate Architecture* `#151D2F` & *Hairline Rim* `#26324D` (Volume & précision `1px`)
   - *Optical White* `#F8FAFC` & *Mist Slate* `#94A3B8` (Clarté typographique)
   - *Signal Blue* `#3B82F6` (Action prête) · *Trust Emerald* `#10B981` (Paiement validé & sécurité) · *Horizon Amber* `#F59E0B` (Alerte proactive douce)
-- **Halo Aurore Ambiant par Pilier (Nouveauté v0.5.0 — Web, Android & iOS)** :
-  - **Argent** *(Vault & Pay)* → Émeraude `#10B981`
-  - **Temps** *(Living Timeline)* → Cyan Électrique `#38BDF8`
-  - **Projets** *(Execution Deck)* → Violet Ambiant `#A78BFA` *(réservé exclusivement au halo radial discret du pilier Projets)*
+- **Halo Aurore Ambiant par Surface Matérialisée (v0.7.0 — Web, Android & iOS)** :
+  - **Repos (`Empty`)** → Orbe Vivant respirant avec onde tactile et orbite d'étape SSE en direct
+  - **Banque / Argent** *(Vault & Pay)* → Émeraude `#10B981`
+  - **Marchés en direct** *(BTC / ETH / SOL / Or)* → Émeraude / Or `#10B981` ↔ `#F59E0B`
+  - **Minuteur / Pomodoro & Agenda (`Temps`)** → Cyan Électrique `#38BDF8`
+  - **Notes Intelligentes & Projets** → Violet Ambiant `#A78BFA`
   - **Autour** *(Spatial Radar)* → Ambre Horizon `#F59E0B`
-- **Typographie** : **Inter / SF Pro Display** (tracking serré `-0.025em` sur titres, poids `600`/`700`) + **JetBrains Mono** (`tabular-nums` / `tnum` / `monospacedDigit()`) pour la rigueur financière et les graphiques de dépenses 7 jours.
+- **Typographie** : **Inter / SF Pro Display** (tracking serré `-0.025em` sur titres, poids `600`/`700`) + **JetBrains Mono** (`tabular-nums` / `tnum` / `monospacedDigit()`) pour la rigueur financière, les cours boursiers, les minuteurs et les graphiques 7 jours.
 - **Identité Sonore & Haptique (Signature Sensorielle)** :
-  - *Réveil vocal (« Dis Qelya… »)* : double harmonique cristalline montante (120 ms, douce, jamais stridente) + retour d'écoute animé.
+  - *Réveil vocal (« Dis Qelya… »)* : double harmonique cristalline montante (120 ms, douce, jamais stridente) + pulsation de l'Orbe Vivant.
+  - *Fin de minuteur* : carillon cristallin doux (Web Audio) / impulsion haptique dédiée (`VibrationEffect` / `CoreHaptics`).
   - *Maintien paiement 800 ms* : rampe haptique progressive (`CoreHaptics` / `VibrationEffect` / Web Audio) + montée harmonique subtile.
   - *Confirmation transactionnelle* : carillon bicolore Émeraude inspiré d'Apple Pay.
   - *Parallax Titane* : reflet spéculaire dynamique piloté par le curseur (Web OS) ou le gyroscope/accéléromètre natif (Android / iOS) avec icône NFC sans contact et révélation sécurisée PAN/CVV.
-- **Déclinaison Multi-Plateformes v0.5.0** :
-  - **Android (`app.qelya.android`, `versionCode 5`, `versionName 0.5.0`)** : icône adaptative OLED (`mipmap-anydpi-v26/ic_launcher.xml`), `Theme.Qelya` sans flash blanc, marque Concept A dessinée nativement sur Compose `Canvas`, Glance Widgets OLED.
-  - **iOS (`app.qelya.ios`, SwiftUI 17+)** : `QelyaMarkView` (vecteur natif `Path` Concept A), `LiquidLiveActivityWidget` v0.5.0 pour Dynamic Island et Écran Verrouillé.
-  - **Web OS (OLED Mobile + VisionOS Panoramic Desktop)** : SVG `QelyaMark`, palette de commandes Spotlight (`⌘K` / `Ctrl+K`), partage instantané de cartes `/card/:id`.
+- **Déclinaison Multi-Plateformes v0.7.0** :
+  - **Android (`app.qelya.android`, `versionCode 7`, `versionName 0.7.0`)** : lancement Zero-Chrome sur `ActiveSurface.Empty` + `QelyaLivingOrb`, icône adaptative OLED (`mipmap-anydpi-v26/ic_launcher.xml`), `Theme.Qelya` sans flash blanc, marque Concept A dessinée nativement sur Compose `Canvas`, Glance Widgets OLED.
+  - **iOS (`app.qelya.ios`, SwiftUI 17+, `v0.7.0`)** : lancement Zero-Chrome sur `ActiveSurface.empty` + `QelyaLivingOrbView`, `QelyaMarkView` (vecteur natif `Path` Concept A), `LiquidLiveActivityWidget` v0.7.0 pour Dynamic Island et Écran Verrouillé.
+  - **Web OS (Zero-Chrome OLED + Split Comparatif Desktop)** : SVG `QelyaMark`, `QelyaLivingOrb` alimenté en SSE (`/api/v1/stream/intent`), palette Spotlight (`⌘K` / `Ctrl+K`), partage instantané de cartes `/card/:id`.
 - **Règle d'Or Rédactionnelle (Zéro Jargon Technique)** :
   - Toute interface grand public (FR/EN) bannit strictement le jargon développeur (`LCBP`, `MCP`, `Wasm`, `JSON`, `API`, `Debug`). Les fonctionnalités sont nommées par leur bénéfice humain : *« Dis Qelya… »*, *« L'Œil »*, *« Routines »*, *« Apps connectées »*, *« Maintenir pour payer »*.
 

@@ -8,16 +8,17 @@ use liquid_crypto::{Ed25519SoftwareEnclave, HardwareSigner};
 use liquid_gateway::{
     build_http_router, quic_exchange_frames, spawn_quic_server, AppState, AuditUndoResponse,
     AuthRegisterPasskeyResponse, AuthSessionResponse, AuthStatusResponse, AutonomyUpdateResponse,
-    BootstrapResponse, FxRatesResponse, GatewayConfig, HealthResponse, HistoryListResponse,
-    IntentResponse, LedgerJournalResponse, LedgerTransferResponse, McpCallResponse,
-    McpListResponse, McpRegisterResponse, McpToggleResponse, MutateResponse,
-    P2pChallengeResponse, PayExecuteResponse, PermissionResolveResponse, PersistedCardResponse,
+    BootstrapResponse, DeleteNoteResponse, FxRatesResponse, GatewayConfig, HealthResponse,
+    HistoryListResponse, IntentResponse, LedgerJournalResponse, LedgerTransferResponse,
+    MarketsResponse, McpCallResponse, McpListResponse, McpRegisterResponse, McpToggleResponse,
+    MutateResponse, NewsResponse, NoteMutationResponse, NotesListResponse, P2pChallengeResponse,
+    PayExecuteResponse, PermissionResolveResponse, PersistedCardResponse,
     PersistedCardsListResponse, ProactiveActResponse, ProactivePulseUpdateResponse,
     ProactiveSnapshotResponse, RoutineMutationResponse, RoutineRunResponse, RoutinesListResponse,
     ShareResponse, SharedCardResponse, SingleUseCardResponse, SpendingAnalyticsResponse,
-    StorageConfig, SubscriptionControlResponse, SubscriptionStatusDto, TimelineActionResponse,
-    ToggleProjectResponse, UpdatePreferencesResponse, VisionResponse, WsRpcResponse,
-    WsTelemetryEnvelope,
+    StorageConfig, StreamIntentStageEvent, SubscriptionControlResponse, SubscriptionStatusDto,
+    TimelineActionResponse, ToggleProjectResponse, UpdatePreferencesResponse, VisionResponse,
+    WsRpcResponse, WsTelemetryEnvelope,
 };
 use liquid_primitives::{decode_card_ast, decode_patch_ast, CardValidator, PrimitiveNode};
 use reqwest::StatusCode;
@@ -2081,7 +2082,8 @@ async fn v05_health_metrics_security_headers_and_ws_lcbp_roundtrip() {
     assert!(health_res.headers().contains_key("x-ratelimit-remaining"));
 
     let health: HealthResponse = health_res.json().await.unwrap();
-    assert_eq!(health.version, "0.6.0");
+    assert_eq!(health.version, "0.7.0");
+    assert_eq!(health.llm_provider, "local_engine");
     assert!(health.ledger_balanced);
     assert!(health.active_sessions >= 1);
     assert_eq!(health.storage_backend, "in_memory");
@@ -2444,7 +2446,7 @@ async fn v06_pure_intent_surface_directives_rest_and_ws_and_version() {
     let base = format!("http://{addr}");
     let client = reqwest::Client::new();
 
-    // 1. GET /api/v1/health reports version 0.6.0
+    // 1. GET /api/v1/health reports version 0.7.0 and llm_provider
     let health: HealthResponse = client
         .get(format!("{base}/api/v1/health"))
         .send()
@@ -2455,7 +2457,8 @@ async fn v06_pure_intent_surface_directives_rest_and_ws_and_version() {
         .json()
         .await
         .unwrap();
-    assert_eq!(health.version, "0.6.0");
+    assert_eq!(health.version, "0.7.0");
+    assert_eq!(health.llm_provider, "local_engine");
     assert_eq!(health.status, "ok");
 
     // 2. REST POST /api/v1/intent verifies all 5 surface_directive values
@@ -2553,6 +2556,332 @@ async fn v06_pure_intent_surface_directives_rest_and_ws_and_version() {
         assert!(!frames.is_empty());
         let resp: IntentResponse = serde_json::from_value(rpc.data.unwrap()).unwrap();
         assert_eq!(resp.surface_directive.as_deref(), expected);
+        CardValidator::validate(&resp.card).unwrap();
+    }
+}
+
+#[tokio::test]
+async fn v07_health_reports_version_0_7_0_and_llm_provider() {
+    let (addr, _state) = spawn_test_http_server(GatewayConfig {
+        http_port: 0,
+        quic_port: 0,
+        ..GatewayConfig::default()
+    })
+    .await;
+    let base = format!("http://{addr}");
+    let client = reqwest::Client::new();
+
+    let raw: serde_json::Value = client
+        .get(format!("{base}/api/v1/health"))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(raw["version"].as_str(), Some("0.7.0"));
+    assert!(matches!(
+        raw["llm_provider"].as_str(),
+        Some("gemini" | "openai" | "local_engine")
+    ));
+    let typed: HealthResponse = serde_json::from_value(raw).unwrap();
+    assert_eq!(typed.version, "0.7.0");
+    assert!(typed.ledger_balanced);
+}
+
+#[tokio::test]
+async fn v07_live_markets_and_news_endpoints_return_structured_snapshots() {
+    let (addr, _state) = spawn_test_http_server(GatewayConfig {
+        http_port: 0,
+        quic_port: 0,
+        ..GatewayConfig::default()
+    })
+    .await;
+    let base = format!("http://{addr}");
+    let client = reqwest::Client::new();
+
+    // GET /api/v1/markets
+    let markets: MarketsResponse = client
+        .get(format!("{base}/api/v1/markets"))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(markets.assets.len(), 4);
+    assert_eq!(markets.assets[0].symbol, "BTC");
+    assert_eq!(markets.assets[1].symbol, "ETH");
+    assert_eq!(markets.assets[2].symbol, "SOL");
+    assert_eq!(markets.assets[3].symbol, "XAU");
+    for asset in &markets.assets {
+        assert!(asset.price_eur > 0.0 && asset.price_usd > 0.0);
+        assert_eq!(asset.sparkline.len(), 7);
+    }
+
+    // GET /api/v1/news
+    let news: NewsResponse = client
+        .get(format!("{base}/api/v1/news"))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(news.items.len() >= 4);
+    assert!(!news.items[0].title.is_empty());
+    assert!(!news.items[0].summary.is_empty());
+}
+
+#[tokio::test]
+async fn v07_notes_crud_and_intent_auto_persistence_backed_by_qelya_store() {
+    let (addr, _state) = spawn_test_http_server(GatewayConfig {
+        http_port: 0,
+        quic_port: 0,
+        ..GatewayConfig::default()
+    })
+    .await;
+    let base = format!("http://{addr}");
+    let client = reqwest::Client::new();
+
+    // 1. GET /api/v1/notes returns seeded demo notes
+    let list0: NotesListResponse = client
+        .get(format!("{base}/api/v1/notes"))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(list0.count, 2);
+
+    // 2. POST /api/v1/notes creates a note
+    let created: NoteMutationResponse = client
+        .post(format!("{base}/api/v1/notes"))
+        .json(&serde_json::json!({ "text": "Réserver restaurant vendredi", "pinned": true }))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(created.note.text, "Réserver restaurant vendredi");
+    assert!(created.note.pinned);
+    assert_eq!(created.count, 3);
+
+    // 3. PATCH /api/v1/notes/{id} updates text & done status
+    let patched: NoteMutationResponse = client
+        .patch(format!("{base}/api/v1/notes/{}", created.note.id))
+        .json(&serde_json::json!({ "done": true, "text": "Restaurant réservé pour 20h" }))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(patched.note.done);
+    assert_eq!(patched.note.text, "Restaurant réservé pour 20h");
+
+    // 4. Intent `"note : acheter du café"` auto-persists in QelyaStore!
+    let intent_note: IntentResponse = client
+        .post(format!("{base}/api/v1/intent"))
+        .json(&serde_json::json!({ "input": "note : acheter du café" }))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(intent_note.surface_directive.as_deref(), Some("notes"));
+    let meta = intent_note
+        .surface_meta
+        .as_ref()
+        .expect("note capture intent must return surface_meta");
+    let captured_id = meta["created_note_id"].as_str().expect("created_note_id");
+    assert_eq!(meta["created_note_text"].as_str(), Some("Acheter du café"));
+
+    let list_after_intent: NotesListResponse = client
+        .get(format!("{base}/api/v1/notes"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(list_after_intent.count, 4);
+    assert!(list_after_intent
+        .notes
+        .iter()
+        .any(|n| n.id == captured_id && n.text == "Acheter du café"));
+
+    // 5. DELETE /api/v1/notes/{id} removes the note and 404s on missing ID
+    let deleted: DeleteNoteResponse = client
+        .delete(format!("{base}/api/v1/notes/{captured_id}"))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(deleted.deleted_id, captured_id);
+    assert_eq!(deleted.count, 3);
+
+    let missing = client
+        .delete(format!("{base}/api/v1/notes/note_does_not_exist"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn v07_sse_stream_intent_emits_all_four_progressive_stages_and_surface_directives() {
+    let (addr, _state) = spawn_test_http_server(GatewayConfig {
+        http_port: 0,
+        quic_port: 0,
+        ..GatewayConfig::default()
+    })
+    .await;
+    let base = format!("http://{addr}");
+    let client = reqwest::Client::new();
+
+    // 1. Empty input rejected with HTTP 400 before starting SSE stream
+    let bad = client
+        .post(format!("{base}/api/v1/stream/intent"))
+        .json(&serde_json::json!({ "input": "   " }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad.status(), StatusCode::BAD_REQUEST);
+
+    // 2. Valid SSE stream returns text/event-stream and emits all 4 progressive stages
+    let resp = client
+        .post(format!("{base}/api/v1/stream/intent"))
+        .json(&serde_json::json!({ "input": "minuteur 5 min" }))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+
+    let content_type = resp
+        .headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    assert!(
+        content_type.contains("text/event-stream"),
+        "expected text/event-stream, got '{content_type}'"
+    );
+
+    let body = resp.text().await.unwrap();
+    let mut events = Vec::new();
+    for line in body.lines() {
+        if let Some(json_str) = line.strip_prefix("data:") {
+            let trimmed = json_str.trim();
+            if !trimmed.is_empty() {
+                let evt: StreamIntentStageEvent = serde_json::from_str(trimmed).unwrap();
+                events.push(evt);
+            }
+        }
+    }
+
+    let stages: Vec<&str> = events.iter().map(|e| e.stage.as_str()).collect();
+    assert_eq!(
+        stages,
+        vec!["understanding", "live_data", "composing", "ready"]
+    );
+    let final_evt = events.last().unwrap();
+    assert_eq!(final_evt.progress_pct, 100);
+    let intent_resp = final_evt
+        .response
+        .as_ref()
+        .expect("ready SSE stage must embed full IntentResponse");
+    assert_eq!(intent_resp.surface_directive.as_deref(), Some("timer"));
+    assert_eq!(
+        intent_resp
+            .surface_meta
+            .as_ref()
+            .and_then(|m| m["duration_seconds"].as_u64()),
+        Some(300)
+    );
+    CardValidator::validate(&intent_resp.card).unwrap();
+}
+
+#[tokio::test]
+async fn v07_rich_generative_templates_and_new_surfaces_e2e() {
+    let (addr, _state) = spawn_test_http_server(GatewayConfig {
+        http_port: 0,
+        quic_port: 0,
+        ..GatewayConfig::default()
+    })
+    .await;
+    let base = format!("http://{addr}");
+    let client = reqwest::Client::new();
+
+    // New surface directives over REST
+    for (input, expected_dir) in [
+        ("pomodoro", "timer"),
+        ("chrono", "timer"),
+        ("cours du bitcoin", "markets"),
+        ("marchés", "markets"),
+        ("mes notes", "notes"),
+    ] {
+        let resp: IntentResponse = client
+            .post(format!("{base}/api/v1/intent"))
+            .json(&serde_json::json!({ "input": input }))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(resp.surface_directive.as_deref(), Some(expected_dir));
+        CardValidator::validate(&resp.card).unwrap();
+    }
+
+    // Rich generative templates keep surface_directive omitted (`None`)
+    for gen_input in [
+        "actualités",
+        "traduis merci en japonais",
+        "voyage à Tokyo",
+        "recette carbonara",
+        "recette thiéboudienne",
+    ] {
+        let raw: serde_json::Value = client
+            .post(format!("{base}/api/v1/intent"))
+            .json(&serde_json::json!({ "input": gen_input }))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(
+            raw.get("surface_directive").is_none(),
+            "template '{gen_input}' must omit surface_directive"
+        );
+        let resp: IntentResponse = serde_json::from_value(raw).unwrap();
         CardValidator::validate(&resp.card).unwrap();
     }
 }

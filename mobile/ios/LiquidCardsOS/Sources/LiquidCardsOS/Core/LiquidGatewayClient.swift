@@ -728,7 +728,7 @@ private extension Data {
     }
 }
 
-// MARK: - Live Real-World Data Fetchers (Open-Meteo, French Wikipedia, Frankfurter ECB FX)
+// MARK: - Live Real-World Data Fetchers (Open-Meteo, French Wikipedia, Frankfurter ECB FX, CoinGecko, Franceinfo RSS, MyMemory)
 
 public struct QelyaExchangeRateQuote: Sendable, Equatable {
     public let base: String
@@ -746,15 +746,76 @@ public struct QelyaExchangeRateQuote: Sendable, Equatable {
     }
 }
 
+public struct QelyaNewsArticle: Identifiable, Codable, Sendable, Equatable {
+    public let id: String
+    public let title: String
+    public let summary: String
+    public let category: String
+    public let publishedLabel: String
+    public let source: String
+    public let isLive: Bool
+
+    public init(
+        id: String,
+        title: String,
+        summary: String,
+        category: String,
+        publishedLabel: String,
+        source: String,
+        isLive: Bool
+    ) {
+        self.id = id
+        self.title = title
+        self.summary = summary
+        self.category = category
+        self.publishedLabel = publishedLabel
+        self.source = source
+        self.isLive = isLive
+    }
+}
+
+public struct QelyaTranslationResult: Codable, Sendable, Equatable {
+    public let sourceText: String
+    public let translatedText: String
+    public let sourceLang: String
+    public let targetLang: String
+    public let targetLangLabel: String
+    public let pronunciationHint: String?
+    public let isLive: Bool
+
+    public init(
+        sourceText: String,
+        translatedText: String,
+        sourceLang: String,
+        targetLang: String,
+        targetLangLabel: String,
+        pronunciationHint: String? = nil,
+        isLive: Bool
+    ) {
+        self.sourceText = sourceText
+        self.translatedText = translatedText
+        self.sourceLang = sourceLang
+        self.targetLang = targetLang
+        self.targetLangLabel = targetLangLabel
+        self.pronunciationHint = pronunciationHint
+        self.isLive = isLive
+    }
+}
+
 /// Async real-world data service using `URLSession` with short timeouts and instant deterministic offline fallback:
 /// 1. Open-Meteo Geocoding & Forecast Weather
 /// 2. French Wikipedia REST Summary
 /// 3. Frankfurter European Central Bank FX Rates
+/// 4. CoinGecko Live Markets (BTC, ETH, SOL, Or)
+/// 5. Franceinfo RSS Live News Headlines
+/// 6. MyMemory Live Translator
 public actor QelyaLiveDataService {
     public static let shared = QelyaLiveDataService()
 
     private let session: URLSession
     private var fxCache: [String: (quote: QelyaExchangeRateQuote, fetchedAt: Date)] = [:]
+    private var marketsCache: (assets: [MarketAsset], fetchedAt: Date)? = nil
+    private var newsCache: (articles: [QelyaNewsArticle], fetchedAt: Date)? = nil
 
     /// Deterministic fallback rates relative to 1 EUR (ECB reference snapshot).
     private static let eurFallbackRates: [String: Double] = [
@@ -938,7 +999,7 @@ public actor QelyaLiveDataService {
 
         var request = URLRequest(url: url)
         request.setValue("application/json", forHTTPHeaderField: "Accept")
-        request.setValue("Qelya-iOS/0.5.0 (https://qelya.app)", forHTTPHeaderField: "User-Agent")
+        request.setValue("Qelya-iOS/0.7.0 (https://qelya.app)", forHTTPHeaderField: "User-Agent")
 
         do {
             let (data, response) = try await session.data(for: request)
@@ -1051,6 +1112,496 @@ public actor QelyaLiveDataService {
             target: target,
             rate: fallbackRate,
             dateLabel: "Taux de référence hors-ligne",
+            isLive: false
+        )
+    }
+
+    // MARK: 4. CoinGecko Live Markets (BTC, ETH, SOL, Or)
+
+    private struct CoinGeckoQuoteDTO: Decodable {
+        let eur: Double?
+        let usd: Double?
+        let eur_24h_change: Double?
+        let usd_24h_change: Double?
+    }
+
+    public func fetchLiveMarkets(forceRefresh: Bool = false) async -> [MarketAsset] {
+        if !forceRefresh,
+           let cached = marketsCache,
+           Date().timeIntervalSince(cached.fetchedAt) < 60 {
+            return cached.assets
+        }
+
+        let endpoint = "https://api.coingecko.com/api/v3/simple/price?ids=bitcoin,ethereum,solana,pax-gold&vs_currencies=eur,usd&include_24hr_change=true"
+        if let url = URL(string: endpoint) {
+            var request = URLRequest(url: url)
+            request.setValue("application/json", forHTTPHeaderField: "Accept")
+            request.setValue("Qelya-iOS/0.7.0 (https://qelya.app)", forHTTPHeaderField: "User-Agent")
+
+            do {
+                let (data, response) = try await session.data(for: request)
+                if (response as? HTTPURLResponse)?.statusCode == 200 {
+                    let quotes = try JSONDecoder().decode([String: CoinGeckoQuoteDTO].self, from: data)
+                    let specs: [(coinId: String, id: String, symbol: String, name: String, category: String, fallbackEur: Double, fallbackUsd: Double, fallbackDelta: Double)] = [
+                        ("bitcoin", "bitcoin", "BTC", "Bitcoin", "Crypto", 89_420, 96_850, 2.42),
+                        ("ethereum", "ethereum", "ETH", "Ethereum", "Crypto", 3_180, 3_445, 1.85),
+                        ("solana", "solana", "SOL", "Solana", "Crypto", 184.50, 199.80, -1.14),
+                        ("pax-gold", "gold", "XAU", "Or (once)", "Métal précieux", 2_465, 2_672, 0.64)
+                    ]
+
+                    var resolved: [MarketAsset] = []
+                    var anyLive = false
+                    for spec in specs {
+                        if let q = quotes[spec.coinId], let eur = q.eur, let usd = q.usd, eur > 0, usd > 0 {
+                            anyLive = true
+                            let delta = q.eur_24h_change ?? q.usd_24h_change ?? spec.fallbackDelta
+                            resolved.append(MarketAsset(
+                                id: spec.id,
+                                symbol: spec.symbol,
+                                name: spec.name,
+                                category: spec.category,
+                                priceEur: eur,
+                                priceUsd: usd,
+                                change24hPct: delta,
+                                sparkline: Self.buildSparkline(currentPrice: eur, change24hPct: delta, seed: spec.id.count),
+                                isLive: true
+                            ))
+                        } else {
+                            resolved.append(MarketAsset(
+                                id: spec.id,
+                                symbol: spec.symbol,
+                                name: spec.name,
+                                category: spec.category,
+                                priceEur: spec.fallbackEur,
+                                priceUsd: spec.fallbackUsd,
+                                change24hPct: spec.fallbackDelta,
+                                sparkline: Self.buildSparkline(currentPrice: spec.fallbackEur, change24hPct: spec.fallbackDelta, seed: spec.id.count),
+                                isLive: false
+                            ))
+                        }
+                    }
+
+                    if anyLive && !resolved.isEmpty {
+                        marketsCache = (resolved, Date())
+                        return resolved
+                    }
+                }
+            } catch {
+                // Fall back deterministically below
+            }
+        }
+
+        return Self.fallbackMarketAssets()
+    }
+
+    public static func fallbackMarketAssets() -> [MarketAsset] {
+        [
+            MarketAsset(
+                id: "bitcoin",
+                symbol: "BTC",
+                name: "Bitcoin",
+                category: "Crypto",
+                priceEur: 89_420,
+                priceUsd: 96_850,
+                change24hPct: 2.42,
+                sparkline: [86_900, 87_240, 87_050, 87_680, 88_120, 87_940, 88_460, 88_790, 88_610, 89_050, 89_210, 89_420],
+                isLive: false
+            ),
+            MarketAsset(
+                id: "ethereum",
+                symbol: "ETH",
+                name: "Ethereum",
+                category: "Crypto",
+                priceEur: 3_180,
+                priceUsd: 3_445,
+                change24hPct: 1.85,
+                sparkline: [3_110, 3_125, 3_118, 3_142, 3_135, 3_150, 3_162, 3_155, 3_170, 3_166, 3_174, 3_180],
+                isLive: false
+            ),
+            MarketAsset(
+                id: "solana",
+                symbol: "SOL",
+                name: "Solana",
+                category: "Crypto",
+                priceEur: 184.50,
+                priceUsd: 199.80,
+                change24hPct: -1.14,
+                sparkline: [187.4, 186.9, 187.2, 186.1, 185.8, 186.3, 185.4, 185.0, 185.3, 184.8, 184.6, 184.5],
+                isLive: false
+            ),
+            MarketAsset(
+                id: "gold",
+                symbol: "XAU",
+                name: "Or (once)",
+                category: "Métal précieux",
+                priceEur: 2_465,
+                priceUsd: 2_672,
+                change24hPct: 0.64,
+                sparkline: [2_448, 2_450, 2_449, 2_453, 2_456, 2_454, 2_458, 2_460, 2_459, 2_462, 2_464, 2_465],
+                isLive: false
+            )
+        ]
+    }
+
+    private static func buildSparkline(currentPrice: Double, change24hPct: Double, seed: Int) -> [Double] {
+        let clampedDelta = max(-25.0, min(25.0, change24hPct))
+        let startPrice = currentPrice / max(0.5, 1.0 + clampedDelta / 100.0)
+        let steps = 12
+        var points: [Double] = []
+        points.reserveCapacity(steps)
+        for idx in 0..<steps {
+            let t = Double(idx) / Double(steps - 1)
+            let baseline = startPrice + (currentPrice - startPrice) * t
+            let wave = sin(Double(idx + seed) * 1.15) * (currentPrice * 0.0045) * (1.0 - t * 0.65)
+            points.append(idx == steps - 1 ? currentPrice : max(0.01, baseline + wave))
+        }
+        return points
+    }
+
+    // MARK: 5. Franceinfo RSS Live News Headlines
+
+    public func fetchLiveNews(topic: String? = nil) async -> [QelyaNewsArticle] {
+        let cleanedTopic = topic?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+
+        if let cached = newsCache,
+           Date().timeIntervalSince(cached.fetchedAt) < 300 {
+            return Self.filterNews(cached.articles, topic: cleanedTopic)
+        }
+
+        if let url = URL(string: "https://www.francetvinfo.fr/titres.rss") {
+            var request = URLRequest(url: url)
+            request.setValue("application/rss+xml, application/xml, text/xml", forHTTPHeaderField: "Accept")
+            request.setValue("Qelya-iOS/0.7.0 (https://qelya.app)", forHTTPHeaderField: "User-Agent")
+
+            do {
+                let (data, response) = try await session.data(for: request)
+                if (response as? HTTPURLResponse)?.statusCode == 200,
+                   let xmlString = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1) {
+                    let parsed = Self.parseFranceinfoRss(xmlString)
+                    if !parsed.isEmpty {
+                        newsCache = (parsed, Date())
+                        return Self.filterNews(parsed, topic: cleanedTopic)
+                    }
+                }
+            } catch {
+                // Fall back deterministically below
+            }
+        }
+
+        return Self.filterNews(Self.fallbackNewsArticles(), topic: cleanedTopic)
+    }
+
+    private static func filterNews(_ articles: [QelyaNewsArticle], topic: String) -> [QelyaNewsArticle] {
+        let stopWords: Set<String> = [
+            "actualités", "actualites", "actualité", "actualite", "news", "infos",
+            "info", "journal", "titres", "du", "jour", "les", "des", "de", "la", "le"
+        ]
+        let terms = topic
+            .split(separator: " ")
+            .map { String($0).lowercased() }
+            .filter { $0.count > 2 && !stopWords.contains($0) }
+        guard !terms.isEmpty else { return Array(articles.prefix(6)) }
+
+        let matched = articles.filter { item in
+            let haystack = "\(item.title) \(item.summary) \(item.category)".lowercased()
+            return terms.contains { haystack.contains($0) }
+        }
+        return matched.isEmpty ? Array(articles.prefix(6)) : Array(matched.prefix(6))
+    }
+
+    private static func parseFranceinfoRss(_ xml: String) -> [QelyaNewsArticle] {
+        var articles: [QelyaNewsArticle] = []
+        let chunks = xml.components(separatedBy: "<item>")
+        guard chunks.count > 1 else { return [] }
+
+        for (index, chunk) in chunks.dropFirst().prefix(8).enumerated() {
+            let itemBody = chunk.components(separatedBy: "</item>").first ?? chunk
+            let rawTitle = extractXmlTag("title", from: itemBody)
+            let rawDesc = extractXmlTag("description", from: itemBody)
+            let rawPubDate = extractXmlTag("pubDate", from: itemBody)
+
+            let title = cleanRssText(rawTitle)
+            guard !title.isEmpty else { continue }
+            let summary = cleanRssText(rawDesc)
+            let category = inferNewsCategory(title: title, summary: summary)
+            let publishedLabel = formatRssTimeLabel(rawPubDate)
+
+            articles.append(QelyaNewsArticle(
+                id: "news_live_\(index)",
+                title: title,
+                summary: summary.isEmpty ? "Dépêche Franceinfo vérifiée en direct." : summary,
+                category: category,
+                publishedLabel: publishedLabel,
+                source: "Franceinfo",
+                isLive: true
+            ))
+        }
+        return articles
+    }
+
+    private static func extractXmlTag(_ tag: String, from xml: String) -> String {
+        let openTag = "<\(tag)>"
+        let closeTag = "</\(tag)>"
+        guard let startRange = xml.range(of: openTag),
+              let endRange = xml.range(of: closeTag, range: startRange.upperBound..<xml.endIndex) else {
+            return ""
+        }
+        return String(xml[startRange.upperBound..<endRange.lowerBound])
+    }
+
+    private static func cleanRssText(_ raw: String) -> String {
+        var text = raw
+            .replacingOccurrences(of: "<![CDATA[", with: "")
+            .replacingOccurrences(of: "]]>", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+
+        // Strip simple inline HTML tags
+        while let openIdx = text.firstIndex(of: "<"),
+              let closeIdx = text[openIdx...].firstIndex(of: ">") {
+            text.removeSubrange(openIdx...closeIdx)
+        }
+
+        let entities: [(String, String)] = [
+            ("&amp;", "&"),
+            ("&quot;", "\""),
+            ("&#039;", "'"),
+            ("&#39;", "'"),
+            ("&apos;", "'"),
+            ("&nbsp;", " "),
+            ("&rsquo;", "’"),
+            ("&lsquo;", "‘"),
+            ("&laquo;", "«"),
+            ("&raquo;", "»"),
+            ("&euro;", "€"),
+            ("&hellip;", "…")
+        ]
+        for (entity, replacement) in entities {
+            text = text.replacingOccurrences(of: entity, with: replacement)
+        }
+        return text.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func inferNewsCategory(title: String, summary: String) -> String {
+        let combined = "\(title) \(summary)".lowercased()
+        if combined.contains("ia ") || combined.contains("tech") || combined.contains("numérique") || combined.contains("apple") || combined.contains("science") {
+            return "Tech"
+        }
+        if combined.contains("économie") || combined.contains("inflation") || combined.contains("bourse") || combined.contains("euro") || combined.contains("marché") {
+            return "Économie"
+        }
+        if combined.contains("europe") || combined.contains("monde") || combined.contains("états-unis") || combined.contains("japon") || combined.contains("international") {
+            return "Monde"
+        }
+        return "France"
+    }
+
+    private static func formatRssTimeLabel(_ rawPubDate: String) -> String {
+        let trimmed = rawPubDate.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "En direct" }
+        let parser = DateFormatter()
+        parser.locale = Locale(identifier: "en_US_POSIX")
+        parser.dateFormat = "EEE, dd MMM yyyy HH:mm:ss Z"
+        if let date = parser.date(from: trimmed) {
+            let out = DateFormatter()
+            out.locale = Locale(identifier: "fr_FR")
+            out.dateFormat = "HH:mm"
+            return "Aujourd'hui • \(out.string(from: date))"
+        }
+        return "En direct"
+    }
+
+    public static func fallbackNewsArticles() -> [QelyaNewsArticle] {
+        [
+            QelyaNewsArticle(
+                id: "news_fb_1",
+                title: "Transports en Île-de-France : déploiement accéléré des nouvelles rames automatiques sur la ligne 14",
+                summary: "La fréquence est renforcée aux heures de pointe entre Saint-Denis Pleyel, Châtelet et l'aéroport d'Orly.",
+                category: "France",
+                publishedLabel: "Édition du jour",
+                source: "Franceinfo",
+                isLive: false
+            ),
+            QelyaNewsArticle(
+                id: "news_fb_2",
+                title: "Intelligence artificielle embarquée : la priorité bascule vers les assistants souverains et privés",
+                summary: "Les utilisateurs privilégient désormais des interfaces sobres capables d'agir en local sans exposition inutile des données.",
+                category: "Tech",
+                publishedLabel: "Édition du jour",
+                source: "Franceinfo",
+                isLive: false
+            ),
+            QelyaNewsArticle(
+                id: "news_fb_3",
+                title: "Zone euro : l'inflation reste contenue et stabilise les taux directeurs pour le trimestre",
+                summary: "Les marchés européens accueillent favorablement la visibilité sur le coût du crédit immobilier et la consommation.",
+                category: "Économie",
+                publishedLabel: "Édition du jour",
+                source: "Franceinfo",
+                isLive: false
+            ),
+            QelyaNewsArticle(
+                id: "news_fb_4",
+                title: "Japon : fréquentation record annoncée pour la saison des cerisiers entre Tokyo et Kyoto",
+                summary: "Les compagnies aériennes renforcent les liaisons directes depuis Paris-CDG vers Tokyo-Haneda pour le printemps.",
+                category: "Monde",
+                publishedLabel: "Édition du jour",
+                source: "Franceinfo",
+                isLive: false
+            )
+        ]
+    }
+
+    // MARK: 6. MyMemory Live Translator
+
+    private struct MyMemoryResponseDTO: Decodable {
+        struct ResponseDataDTO: Decodable {
+            let translatedText: String?
+        }
+        let responseData: ResponseDataDTO?
+        let responseStatus: Int?
+    }
+
+    public func fetchLiveTranslation(
+        text: String,
+        sourceLang: String = "fr",
+        targetLang: String = "en"
+    ) async -> QelyaTranslationResult {
+        let cleanText = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let src = sourceLang.lowercased()
+        let dst = targetLang.lowercased()
+        let targetLabel = Self.languageDisplayNameFR(code: dst)
+
+        if !cleanText.isEmpty,
+           let encodedText = cleanText.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
+           let url = URL(string: "https://api.mymemory.translated.net/get?q=\(encodedText)&langpair=\(src)|\(dst)") {
+            var request = URLRequest(url: url)
+            request.setValue("application/json", forHTTPHeaderField: "Accept")
+            request.setValue("Qelya-iOS/0.7.0 (https://qelya.app)", forHTTPHeaderField: "User-Agent")
+
+            do {
+                let (data, response) = try await session.data(for: request)
+                if (response as? HTTPURLResponse)?.statusCode == 200 {
+                    let dto = try JSONDecoder().decode(MyMemoryResponseDTO.self, from: data)
+                    if let translated = dto.responseData?.translatedText?
+                        .trimmingCharacters(in: .whitespacesAndNewlines),
+                       !translated.isEmpty,
+                       !translated.uppercased().contains("MYMEMORY WARNING") {
+                        return QelyaTranslationResult(
+                            sourceText: cleanText,
+                            translatedText: translated,
+                            sourceLang: src,
+                            targetLang: dst,
+                            targetLangLabel: targetLabel,
+                            pronunciationHint: Self.offlinePronunciationHint(for: cleanText, targetLang: dst),
+                            isLive: true
+                        )
+                    }
+                }
+            } catch {
+                // Fall back deterministically below
+            }
+        }
+
+        return Self.fallbackTranslation(text: cleanText, sourceLang: src, targetLang: dst)
+    }
+
+    public static func languageDisplayNameFR(code: String) -> String {
+        switch code.lowercased() {
+        case "en": return "Anglais"
+        case "ja": return "Japonais"
+        case "es": return "Espagnol"
+        case "de": return "Allemand"
+        case "it": return "Italien"
+        case "pt": return "Portugais"
+        case "fr": return "Français"
+        default: return code.uppercased()
+        }
+    }
+
+    private static func offlinePronunciationHint(for sourceText: String, targetLang: String) -> String? {
+        guard targetLang == "ja" else { return nil }
+        let key = sourceText.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "fr_FR"))
+        if key.contains("bonjour") { return "Konnichiwa" }
+        if key.contains("merci") { return "Arigatō gozaimasu" }
+        if key.contains("addition") { return "Okaikei onegaishimasu" }
+        if key.contains("gare") || key.contains("ou est") { return "Eki wa doko desu ka?" }
+        return "Prononciation japonaise standard (forme polie)"
+    }
+
+    private static func fallbackTranslation(text: String, sourceLang: String, targetLang: String) -> QelyaTranslationResult {
+        let key = text.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "fr_FR"))
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let targetLabel = languageDisplayNameFR(code: targetLang)
+
+        let phrasebook: [String: [String: (text: String, hint: String?)]] = [
+            "bonjour": [
+                "en": ("Hello", nil),
+                "ja": ("こんにちは", "Konnichiwa"),
+                "es": ("Hola", nil),
+                "de": ("Hallo", nil),
+                "it": ("Buongiorno", nil)
+            ],
+            "merci": [
+                "en": ("Thank you very much", nil),
+                "ja": ("ありがとうございます", "Arigatō gozaimasu"),
+                "es": ("Muchas gracias", nil),
+                "de": ("Vielen Dank", nil),
+                "it": ("Grazie mille", nil)
+            ],
+            "ou est la gare": [
+                "en": ("Where is the train station?", nil),
+                "ja": ("駅はどこですか？", "Eki wa doko desu ka?"),
+                "es": ("¿Dónde está la estación?", nil),
+                "de": ("Wo ist der Bahnhof?", nil),
+                "it": ("Dov'è la stazione?", nil)
+            ],
+            "l'addition s'il vous plait": [
+                "en": ("The bill, please", nil),
+                "ja": ("お会計お願いします", "Okaikei onegaishimasu"),
+                "es": ("La cuenta, por favor", nil),
+                "de": ("Die Rechnung, bitte", nil),
+                "it": ("Il conto, per favore", nil)
+            ],
+            "je voudrais un cafe": [
+                "en": ("I would like a coffee, please", nil),
+                "ja": ("コーヒーをお願いします", "Kōhī o onegaishimasu"),
+                "es": ("Quisiera un café, por favor", nil),
+                "de": ("Ich hätte gerne einen Kaffee", nil),
+                "it": ("Vorrei un caffè, per favore", nil)
+            ]
+        ]
+
+        for (phraseKey, translations) in phrasebook {
+            if key.contains(phraseKey), let match = translations[targetLang] {
+                return QelyaTranslationResult(
+                    sourceText: text,
+                    translatedText: match.text,
+                    sourceLang: sourceLang,
+                    targetLang: targetLang,
+                    targetLangLabel: targetLabel,
+                    pronunciationHint: match.hint,
+                    isLive: false
+                )
+            }
+        }
+
+        let defaultFallback: String
+        switch targetLang {
+        case "en": defaultFallback = "\(text)"
+        case "ja": defaultFallback = "「\(text)」"
+        case "es": defaultFallback = "\(text)"
+        case "de": defaultFallback = "\(text)"
+        case "it": defaultFallback = "\(text)"
+        default: defaultFallback = text
+        }
+
+        return QelyaTranslationResult(
+            sourceText: text,
+            translatedText: defaultFallback,
+            sourceLang: sourceLang,
+            targetLang: targetLang,
+            targetLangLabel: targetLabel,
+            pronunciationHint: "Mode hors-ligne actif — traduction instantanée complète dès le retour de la connexion",
             isLive: false
         )
     }

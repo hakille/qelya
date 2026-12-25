@@ -1,5 +1,5 @@
 # =============================================================================
-# Qelya v0.5.0 — Continuous Integration Pipeline
+# Qelya v0.7.0 — Continuous Integration Pipeline
 # Parallel verification for Rust Core (12 crates), Web OS (React/Vite), and
 # Native Android (Kotlin 2.0 / Jetpack Compose / SDK 35)
 # =============================================================================

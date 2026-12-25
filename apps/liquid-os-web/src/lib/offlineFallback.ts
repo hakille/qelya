@@ -11,6 +11,17 @@ import {
   type SupportedCurrency,
 } from './generativeCatalog';
 import {
+  buildNewsCard,
+  buildRecipeCard,
+  buildTimerMetaFromIntent,
+  buildTranslatorCard,
+  buildTravelCard,
+  createFallbackMarkets,
+  createFallbackNews,
+  extractNoteCaptureText,
+} from './livingIntelligence';
+import { loadPersistedNotes, savePersistedNotes } from './persistence';
+import {
   normalizeSubscriptionStatus,
   type AutonomyDomainKey,
   type BootstrapResponse,
@@ -25,9 +36,15 @@ import {
   type LedgerJournalResponse,
   type LedgerTransferPayload,
   type LedgerTransferResponse,
+  type MarketsResponse,
   type MasterDeckState,
   type MutateResponse,
   type NewProjectPayload,
+  type NewsResponse,
+  type NoteDeleteResponse,
+  type NoteMutationResponse,
+  type NoteRecord,
+  type NotesListResponse,
   type P2pChallengeResponse,
   type PayExecuteResponse,
   type ProactiveRoutineDto,
@@ -430,8 +447,163 @@ export function fallbackCreateP2pChallenge(
 
 export function fallbackIntent(input: string): IntentResponse {
   const q = input.trim().toLowerCase();
+  const qNorm = q
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[’']/g, "'");
   const cardId = ++nextCardId;
   const nowSec = Math.floor(Date.now() / 1000);
+
+  // 0.0a v0.7.0 Timer / Pomodoro / Chrono
+  if (/\b(minuteur|pomodoro|chrono|chronometre|timer|compte a rebours|stopwatch)\b/.test(qNorm)) {
+    const meta = buildTimerMetaFromIntent(input);
+    const card: CardSchema = {
+      card_id: cardId,
+      title: meta.label ?? 'Minuteur',
+      subtitle: meta.is_stopwatch ? 'Chronomètre interactif' : 'Compte à rebours',
+      layer: 'EphemeralStack',
+      tone: 'Action',
+      ttl_seconds: 1800,
+      revision: 1,
+      nodes: [],
+    };
+    const env = makeFrameEnvelope(0x01, card);
+    return {
+      card,
+      tier: 'Instantané',
+      latency_ms: 4,
+      lcbp_frame_hex: env.hex,
+      lcbp_header: env.header,
+      lcbp_size_bytes: env.lcbpBytes,
+      json_size_bytes: env.jsonBytes,
+      surface_directive: 'timer',
+      surface_meta: meta,
+    };
+  }
+
+  // 0.0b v0.7.0 Markets / Crypto / Bourse
+  if (/\b(bitcoin|btc|ethereum|eth|solana|sol|crypto|cryptos|marches?|bourse|cours du bitcoin|cours de l'or)\b/.test(qNorm)) {
+    const card: CardSchema = {
+      card_id: cardId,
+      title: 'Marchés en direct',
+      subtitle: 'BTC · ETH · SOL · Or',
+      layer: 'EphemeralStack',
+      tone: 'Finance',
+      ttl_seconds: 300,
+      revision: 1,
+      nodes: [],
+    };
+    const env = makeFrameEnvelope(0x01, card);
+    return {
+      card,
+      tier: 'En direct',
+      latency_ms: 8,
+      lcbp_frame_hex: env.hex,
+      lcbp_header: env.header,
+      lcbp_size_bytes: env.lcbpBytes,
+      json_size_bytes: env.jsonBytes,
+      surface_directive: 'markets',
+    };
+  }
+
+  // 0.0c v0.7.0 Smart Notes ("mes notes", "note : ...", "bloc-notes")
+  const capturedNote = extractNoteCaptureText(input);
+  if (
+    capturedNote ||
+    /\b(mes notes|bloc[- ]?notes?|mes memos|notes?)\b/.test(qNorm) &&
+      !qNorm.includes('note de') &&
+      !qNorm.includes('note musicale')
+  ) {
+    let createdId: string | undefined;
+    if (capturedNote) {
+      const created = fallbackCreateNote(capturedNote);
+      createdId = created.note.id;
+    }
+    const card: CardSchema = {
+      card_id: cardId,
+      title: 'Mes notes',
+      subtitle: capturedNote ? `Ajoutée : ${capturedNote}` : 'Notes synchronisées',
+      layer: 'EphemeralStack',
+      tone: 'Neutral',
+      ttl_seconds: 1800,
+      revision: 1,
+      nodes: [],
+    };
+    const env = makeFrameEnvelope(0x01, card);
+    return {
+      card,
+      tier: 'Instantané',
+      latency_ms: 5,
+      lcbp_frame_hex: env.hex,
+      lcbp_header: env.header,
+      lcbp_size_bytes: env.lcbpBytes,
+      json_size_bytes: env.jsonBytes,
+      surface_directive: 'notes',
+      surface_meta: capturedNote
+        ? { created_note_id: createdId, created_note_text: capturedNote }
+        : undefined,
+    };
+  }
+
+  // 0.0d v0.7.0 Actualités / News
+  if (/\b(actualites?|news|actu|quoi de neuf|infos? du jour|titres du jour)\b/.test(qNorm)) {
+    const card = buildNewsCard(createFallbackNews(), cardId);
+    const env = makeFrameEnvelope(0x01, card);
+    return {
+      card,
+      tier: 'En direct',
+      latency_ms: 14,
+      lcbp_frame_hex: env.hex,
+      lcbp_header: env.header,
+      lcbp_size_bytes: env.lcbpBytes,
+      json_size_bytes: env.jsonBytes,
+    };
+  }
+
+  // 0.0e v0.7.0 Traducteur
+  if (/\b(traduis|traduire|traduction|translate)\b/.test(qNorm)) {
+    const card = buildTranslatorCard(input, cardId);
+    const env = makeFrameEnvelope(0x01, card);
+    return {
+      card,
+      tier: 'Instantané',
+      latency_ms: 9,
+      lcbp_frame_hex: env.hex,
+      lcbp_header: env.header,
+      lcbp_size_bytes: env.lcbpBytes,
+      json_size_bytes: env.jsonBytes,
+    };
+  }
+
+  // 0.0f v0.7.0 Voyage / Itinéraire
+  if (/\b(voyage|week[- ]?end a|itineraire|sejour a|sejour au|sejour en|trip to)\b/.test(qNorm)) {
+    const card = buildTravelCard(input, cardId);
+    const env = makeFrameEnvelope(0x01, card);
+    return {
+      card,
+      tier: 'En direct',
+      latency_ms: 16,
+      lcbp_frame_hex: env.hex,
+      lcbp_header: env.header,
+      lcbp_size_bytes: env.lcbpBytes,
+      json_size_bytes: env.jsonBytes,
+    };
+  }
+
+  // 0.0g v0.7.0 Recette
+  if (/\b(recette|quoi cuisiner|cuisiner|idee repas|carbonara|thieboudienne|crepes)\b/.test(qNorm)) {
+    const card = buildRecipeCard(input, cardId);
+    const env = makeFrameEnvelope(0x01, card);
+    return {
+      card,
+      tier: 'Instantané',
+      latency_ms: 11,
+      lcbp_frame_hex: env.hex,
+      lcbp_header: env.header,
+      lcbp_size_bytes: env.lcbpBytes,
+      json_size_bytes: env.jsonBytes,
+    };
+  }
 
   // 0.0 Météo ("météo paris", "meteo tokyo", "quel temps", "weather", "pluie")
   if (
@@ -2007,7 +2179,8 @@ export function fallbackHealth(): HealthStatusResponse {
   return {
     status: 'ok',
     service: 'liquid-gateway',
-    version: '0.5.0',
+    version: '0.7.0',
+    llm_provider: 'local_engine',
     ledger_balanced: true,
     uptime_seconds: 0,
     active_sessions: 1,
@@ -2247,5 +2420,81 @@ export function fallbackFxRates(): FxRatesResponse {
     rates: getDefaultRatesPerEur(),
   };
 }
+
+// ============================================================================
+// v0.7.0 Offline Fallbacks: Markets, News & Smart Notes CRUD
+// ============================================================================
+
+export function fallbackMarkets(): MarketsResponse {
+  return createFallbackMarkets();
+}
+
+export function fallbackNews(): NewsResponse {
+  return createFallbackNews();
+}
+
+export function buildNewsCardFromResponse(news: NewsResponse): CardSchema {
+  return buildNewsCard(news, ++nextCardId);
+}
+
+export function fallbackNotesList(): NotesListResponse {
+  const notes = loadPersistedNotes();
+  return { notes, count: notes.length };
+}
+
+export function fallbackCreateNote(text: string, pinned = false): NoteMutationResponse {
+  const now = new Date().toISOString();
+  const cleanText = text.trim();
+  const existing = loadPersistedNotes();
+  const note: NoteRecord = {
+    id: `note_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+    text: cleanText,
+    done: false,
+    pinned,
+    created_at: now,
+    updated_at: now,
+  };
+  const next = [note, ...existing];
+  savePersistedNotes(next);
+  return { note, notes: next, count: next.length };
+}
+
+export function fallbackUpdateNote(
+  id: string,
+  patch: { text?: string; done?: boolean; pinned?: boolean }
+): NoteMutationResponse {
+  const now = new Date().toISOString();
+  const existing = loadPersistedNotes();
+  let updatedNote: NoteRecord | null = null;
+  const next = existing.map((n) => {
+    if (n.id !== id) return n;
+    updatedNote = {
+      ...n,
+      text: typeof patch.text === 'string' ? patch.text.trim() : n.text,
+      done: typeof patch.done === 'boolean' ? patch.done : n.done,
+      pinned: typeof patch.pinned === 'boolean' ? patch.pinned : n.pinned,
+      updated_at: now,
+    };
+    return updatedNote;
+  });
+  savePersistedNotes(next);
+  const note: NoteRecord = updatedNote ?? {
+    id,
+    text: patch.text ?? '',
+    done: Boolean(patch.done),
+    pinned: Boolean(patch.pinned),
+    created_at: now,
+    updated_at: now,
+  };
+  return { note, notes: next, count: next.length };
+}
+
+export function fallbackDeleteNote(id: string): NoteDeleteResponse {
+  const existing = loadPersistedNotes();
+  const next = existing.filter((n) => n.id !== id);
+  savePersistedNotes(next);
+  return { deleted_id: id, notes: next, count: next.length };
+}
+
 
 

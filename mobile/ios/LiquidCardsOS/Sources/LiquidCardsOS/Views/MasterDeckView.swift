@@ -1,7 +1,7 @@
 import SwiftUI
 import UIKit
 
-/// On-Demand Full-Canvas Spatial Surfaces for Qelya v0.6.0.
+/// On-Demand Full-Canvas Spatial Surfaces for Qelya v0.7.0.
 /// Zero tab bars, zero hub icon bars, zero permanent chrome:
 /// Each surface materializes solely when summoned by user intent:
 /// - `VaultPayMasterCard` (Argent: Budget Pace Arc, 7-day Sparkline, 3D Titanium Virtual Card, QuickPay, Subscriptions Shield, Receipts)

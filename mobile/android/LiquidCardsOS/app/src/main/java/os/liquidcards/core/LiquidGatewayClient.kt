@@ -435,6 +435,9 @@ class LiquidGatewayClient(
 
     override fun currentFxSnapshot(): FxRateSnapshot = fallback.currentFxSnapshot()
 
+    override suspend fun fetchMarkets(forceRefresh: Boolean): List<MarketAsset> =
+        fallback.fetchMarkets(forceRefresh)
+
     override suspend fun updateGlobalAutonomy(level: AutonomyLevel): AutonomyPolicy {
         runCatching {
             rpcCall("autonomy_update", JSONObject().apply { put("global_level", level.wireName) })

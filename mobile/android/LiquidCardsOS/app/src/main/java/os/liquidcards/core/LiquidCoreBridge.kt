@@ -1,10 +1,17 @@
 package os.liquidcards.core
 
 import android.content.Context
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import os.liquidcards.design.LiquidTokens
@@ -826,7 +833,7 @@ enum class OmniInputMode {
     VOICE_MUTATION_HOLD
 }
 
-// MARK: - v0.6.0 Pure Intent-First Active Surface & Natural Intent Router
+// MARK: - v0.7.0 Pure Intent-First Active Surface, Timer/Markets/Notes & Natural Intent Router
 
 sealed interface ActiveSurface {
     data object Empty : ActiveSurface
@@ -834,8 +841,26 @@ sealed interface ActiveSurface {
     data object Timeline : ActiveSurface
     data object Projects : ActiveSurface
     data object Nearby : ActiveSurface
+    data class Timer(val initialSeconds: Int = 300, val label: String = "Minuteur") : ActiveSurface
+    data object Markets : ActiveSurface
+    data object Notes : ActiveSurface
     data class Generated(val card: EphemeralCard) : ActiveSurface
 }
+
+data class TimerUiState(
+    val label: String = "Minuteur",
+    val totalSeconds: Int = 300,
+    val remainingSeconds: Int = 300,
+    val isRunning: Boolean = false,
+    val isStopwatch: Boolean = false,
+    val completed: Boolean = false
+)
+
+data class TimerSpec(
+    val seconds: Int,
+    val label: String,
+    val isStopwatch: Boolean = false
+)
 
 data class DirectPaymentRequest(
     val recipientName: String,
@@ -850,9 +875,9 @@ sealed interface IntentRoute {
 }
 
 /**
- * Pure French & English natural intent router for Qelya v0.6.0.
+ * Pure French & English natural intent router for Qelya v0.7.0.
  * Decides in 0ms whether a prompt dissolves the canvas, summons a native OS surface
- * (Bank, Timeline, Projects, Nearby), or runs the live generative card pipeline.
+ * (Bank, Timeline, Projects, Nearby, Timer, Markets, Notes), or runs the live generative card pipeline.
  */
 object QelyaIntentRouter {
 
@@ -878,6 +903,121 @@ object QelyaIntentRouter {
     private val WORD_RDV_REGEX = Regex("""\brdv\b""")
     private val WORD_CARTE_REGEX = Regex("""\bcarte\b""")
     private val WORD_MAP_REGEX = Regex("""\bmap\b""")
+    private val WORD_BTC_REGEX = Regex("""\bbtc\b""")
+    private val WORD_ETH_REGEX = Regex("""\beth\b""")
+    private val WORD_SOL_REGEX = Regex("""\bsol\b""")
+
+    private val HOURS_MIN_COMPACT_REGEX = Regex("""(?i)\b(\d{1,2})\s*(?:h|heure|heures)\s*(\d{1,2})?(?:\s*(?:min|mn|m|minutes?))?\b""")
+    private val MIN_SEC_COMPACT_REGEX = Regex("""(?i)\b(\d{1,3})\s*(?:min|mn|minutes?|m)\s*(\d{1,2})(?:\s*(?:sec|s|secondes?))?\b""")
+    private val MINUTES_REGEX = Regex("""(?i)\b(\d{1,4})\s*(?:minutes?|mins?|mn|m)\b""")
+    private val SECONDS_REGEX = Regex("""(?i)\b(\d{1,5})\s*(?:secondes?|secs?|sec|s)\b""")
+
+    fun parseDurationSeconds(rawText: String): Int? {
+        val text = rawText.trim()
+        if (text.isEmpty()) return null
+
+        // 1. Hours + optional minutes (e.g. "1h30", "1 h 30", "2 heures", "1h 15 min")
+        HOURS_MIN_COMPACT_REGEX.find(text)?.let { match ->
+            val h = match.groupValues[1].toIntOrNull() ?: 0
+            val m = match.groupValues[2].toIntOrNull() ?: 0
+            val total = h * 3600 + m * 60
+            if (total > 0) return total.coerceAtMost(86_400)
+        }
+
+        // 2. Minutes + seconds (e.g. "2 min 30", "2m30s")
+        MIN_SEC_COMPACT_REGEX.find(text)?.let { match ->
+            val m = match.groupValues[1].toIntOrNull() ?: 0
+            val s = match.groupValues[2].toIntOrNull() ?: 0
+            val total = m * 60 + s
+            if (total > 0) return total.coerceAtMost(86_400)
+        }
+
+        // 3. Explicit minutes and/or seconds
+        var total = 0
+        MINUTES_REGEX.find(text)?.let { match ->
+            total += (match.groupValues[1].toIntOrNull() ?: 0) * 60
+        }
+        SECONDS_REGEX.find(text)?.let { match ->
+            total += match.groupValues[1].toIntOrNull() ?: 0
+        }
+        if (total > 0) return total.coerceAtMost(86_400)
+
+        return null
+    }
+
+    fun parseTimerIntent(rawQuery: String): TimerSpec? {
+        val trimmed = rawQuery.trim()
+        val lower = trimmed.lowercase(Locale.FRANCE)
+
+        if (lower.contains("pomodoro")) {
+            val customSeconds = parseDurationSeconds(trimmed) ?: (25 * 60)
+            return TimerSpec(seconds = customSeconds, label = "Pomodoro · Focus", isStopwatch = false)
+        }
+
+        if (lower.contains("chronomètre") || lower.contains("chronometre") ||
+            lower == "chrono" || lower.startsWith("chrono ") || lower.contains("un chrono") ||
+            lower.contains("stopwatch")
+        ) {
+            return TimerSpec(seconds = 0, label = "Chronomètre", isStopwatch = true)
+        }
+
+        val isTimerKeyword = lower.contains("minuteur") || lower.contains("timer") ||
+            lower.contains("compte à rebours") || lower.contains("compte a rebours") ||
+            lower.contains("minuterie") || lower.startsWith("compte ") && parseDurationSeconds(trimmed) != null
+
+        if (!isTimerKeyword) return null
+
+        val parsedSeconds = parseDurationSeconds(trimmed)
+        val seconds = parsedSeconds ?: 300
+        val defaultLabel = if (parsedSeconds != null) {
+            "Minuteur ${formatCompactDuration(seconds)}"
+        } else {
+            "Minuteur"
+        }
+
+        // Extract optional trailing topic label (e.g. "minuteur 10 min pâtes" -> "Pâtes")
+        val stripped = trimmed
+            .replace(Regex("""(?i)\b(?:lance|mets|démarre|demarre|ouvre|un|le|de|pour|minuteur|minuterie|timer|compte\s+[àa]\s+rebours)\b"""), " ")
+            .replace(HOURS_MIN_COMPACT_REGEX, " ")
+            .replace(MIN_SEC_COMPACT_REGEX, " ")
+            .replace(MINUTES_REGEX, " ")
+            .replace(SECONDS_REGEX, " ")
+            .replace(Regex("""[:\-–—]"""), " ")
+            .replace(Regex("""\s+"""), " ")
+            .trim()
+
+        val label = if (stripped.length >= 2) {
+            stripped.replaceFirstChar { it.titlecase(Locale.FRANCE) }
+        } else {
+            defaultLabel
+        }
+        return TimerSpec(seconds = seconds, label = label, isStopwatch = false)
+    }
+
+    fun parseQuickNoteCapture(rawQuery: String): String? {
+        val trimmed = rawQuery.trim()
+        val lower = trimmed.lowercase(Locale.FRANCE)
+
+        // Never hijack split-bill queries ("partager la note") or view-notes queries ("mes notes")
+        if (lower.contains("partag") || lower.contains("addition") || lower.contains("split")) return null
+
+        val capturePatterns = listOf(
+            Regex("""(?i)^note\s*[:\-–]\s*(.+)$"""),
+            Regex("""(?i)^(?:note|noter|prends\s+note(?:\s+de)?|prendre\s+note(?:\s+de)?)\s+(.+)$"""),
+            Regex("""(?i)^(?:ajoute|ajouter|crée|cree|nouvelle)\s+(?:une\s+)?note\s*[:\-–]?\s*(.+)$"""),
+            Regex("""(?i)^(?:pense[- ]b[êe]te|m[ée]mo)\s*[:\-–]\s*(.+)$"""),
+            Regex("""(?i)^rappelle[- ]moi\s+(?:de\s+|d')?(.+)$""")
+        )
+        for (pattern in capturePatterns) {
+            val match = pattern.find(trimmed) ?: continue
+            val content = match.groupValues[1].trim(' ', '"', '\'', '«', '»', '.')
+            val contentLower = content.lowercase(Locale.FRANCE)
+            if (content.length >= 2 && contentLower !in setOf("de restaurant", "du restaurant", "resto")) {
+                return content.replaceFirstChar { it.titlecase(Locale.FRANCE) }
+            }
+        }
+        return null
+    }
 
     fun parseDirectPaymentIntent(rawQuery: String): DirectPaymentRequest? {
         val trimmed = rawQuery.trim()
@@ -924,6 +1064,10 @@ object QelyaIntentRouter {
         if (isWeatherQuery(lower)) return IntentRoute.Generated
         if (isQuizQuery(lower)) return IntentRoute.Generated
         if (isExplicitKnowledgeQuery(lower)) return IntentRoute.Generated
+        if (isTranslationQuery(lower)) return IntentRoute.Generated
+        if (isNewsQuery(lower)) return IntentRoute.Generated
+        if (isRecipeQuery(lower)) return IntentRoute.Generated
+        if (isTravelQuery(lower)) return IntentRoute.Generated
         if (parseDirectPaymentIntent(trimmed) != null) return IntentRoute.Generated
 
         val isBankCardPhrase = lower.contains("carte de crédit") || lower.contains("carte de credit") ||
@@ -936,7 +1080,18 @@ object QelyaIntentRouter {
 
         if (isSpecializedGeneratedCardQuery(lower)) return IntentRoute.Generated
 
-        // 3. Native OS Surfaces (Bank, Timeline, Projects, Nearby)
+        // 3. New v0.7.0 Native Interactive Surfaces (Timer, Notes, Markets)
+        parseTimerIntent(trimmed)?.let { spec ->
+            return IntentRoute.Surface(ActiveSurface.Timer(initialSeconds = spec.seconds, label = spec.label))
+        }
+        if (parseQuickNoteCapture(trimmed) != null || isNotesSurfaceQuery(lower, normalized)) {
+            return IntentRoute.Surface(ActiveSurface.Notes)
+        }
+        if (isMarketsSurfaceQuery(lower)) {
+            return IntentRoute.Surface(ActiveSurface.Markets)
+        }
+
+        // 4. Native OS Surfaces (Bank, Timeline, Projects, Nearby)
         if (isBankSurfaceQuery(lower, isBankCardPhrase)) {
             return IntentRoute.Surface(ActiveSurface.Bank)
         }
@@ -950,9 +1105,62 @@ object QelyaIntentRouter {
             return IntentRoute.Surface(ActiveSurface.Nearby)
         }
 
-        // 4. Everything else runs through the live generative card pipeline
+        // 5. Everything else runs through the live generative card pipeline
         return IntentRoute.Generated
     }
+
+    fun isNewsQuery(lower: String): Boolean =
+        lower.contains("actualités") || lower.contains("actualites") ||
+            lower.contains("actualité") || lower.contains("actualite") ||
+            lower == "actus" || lower.startsWith("actus ") || lower == "actu" || lower.startsWith("actu ") ||
+            lower == "news" || lower.startsWith("news ") || lower.contains("les news") ||
+            lower.contains("quoi de neuf") || lower.contains("franceinfo") ||
+            lower.contains("infos du jour") || lower.contains("dernières infos") || lower.contains("dernieres infos")
+
+    fun isTranslationQuery(lower: String): Boolean =
+        lower.startsWith("traduis") || lower.startsWith("traduire") || lower.startsWith("traduction") ||
+            lower.startsWith("comment dit-on") || lower.startsWith("comment on dit") ||
+            lower.startsWith("comment dire") || lower.startsWith("translate ")
+
+    fun isRecipeQuery(lower: String): Boolean =
+        lower.contains("recette") || lower.startsWith("comment cuisiner") ||
+            lower.startsWith("comment préparer") || lower.startsWith("comment preparer") ||
+            lower.contains("carbonara") || lower.contains("thiéboudienne") || lower.contains("thieboudienne") ||
+            lower.contains("crêpes") || lower.contains("crepes") || lower.contains("tiramisu") ||
+            lower.contains("mafé") || lower.contains("mafe") ||
+            (lower.startsWith("comment faire ") && (lower.contains("pâte") || lower.contains("pate") || lower.contains("sauce") || lower.contains("gâteau") || lower.contains("gateau")))
+
+    fun isTravelQuery(lower: String): Boolean {
+        if (lower.contains("rer") || lower.contains("métro") || lower.contains("metro") ||
+            lower.contains("ligne 14") || lower.contains("rentrer") || lower.contains("choisir un week")
+        ) {
+            return false
+        }
+        return lower.contains("voyage à ") || lower.contains("voyage a ") ||
+            lower.contains("voyage au ") || lower.contains("voyage en ") ||
+            lower.contains("week-end à ") || lower.contains("week-end a ") ||
+            lower.contains("weekend à ") || lower.contains("weekend a ") ||
+            lower.contains("séjour à ") || lower.contains("sejour à ") ||
+            lower.contains("séjour a ") || lower.contains("sejour a ") ||
+            lower.startsWith("visiter ") ||
+            lower.startsWith("itinéraire ") || lower.startsWith("itineraire ") ||
+            lower.startsWith("trip to ")
+    }
+
+    private fun isNotesSurfaceQuery(lower: String, normalized: String): Boolean =
+        normalized == "notes" || normalized == "mes notes" || normalized == "my notes" ||
+            normalized == "bloc-notes" || normalized == "bloc notes" ||
+            normalized == "pense-bête" || normalized == "pense-bete" ||
+            normalized == "mémo" || normalized == "mémos" || normalized == "memo" || normalized == "memos" ||
+            lower.contains("voir mes notes") || lower.contains("ouvrir mes notes") ||
+            lower.contains("mes mémos") || lower.contains("mes memos")
+
+    private fun isMarketsSurfaceQuery(lower: String): Boolean =
+        lower.contains("crypto") || lower.contains("bitcoin") || WORD_BTC_REGEX.containsMatchIn(lower) ||
+            lower.contains("ethereum") || WORD_ETH_REGEX.containsMatchIn(lower) ||
+            lower.contains("solana") || WORD_SOL_REGEX.containsMatchIn(lower) ||
+            lower.contains("bourse") || lower.contains("marchés") || lower.contains("marches") ||
+            lower.contains("markets") || lower.contains("cours du")
 
     private fun isWeatherQuery(lower: String): Boolean =
         lower.contains("météo") || lower.contains("meteo") || lower.contains("pluie") ||
@@ -1024,6 +1232,20 @@ object QelyaIntentRouter {
             normalized == "carte" || normalized == "la carte" ||
             lower.contains("voir la carte") || lower.contains("ouvrir la carte") ||
             (WORD_CARTE_REGEX.containsMatchIn(lower) && (lower.contains("paris") || lower.contains("ville") || lower.contains("rue")))
+
+    fun formatCompactDuration(totalSeconds: Int): String {
+        val safe = max(0, totalSeconds)
+        val hours = safe / 3600
+        val mins = (safe % 3600) / 60
+        val secs = safe % 60
+        return when {
+            hours > 0 && mins > 0 -> "${hours}h${mins.toString().padStart(2, '0')}"
+            hours > 0 -> "${hours}h"
+            mins > 0 && secs > 0 -> "${mins}m${secs.toString().padStart(2, '0')}"
+            mins > 0 -> "$mins min"
+            else -> "${secs}s"
+        }
+    }
 }
 
 data class LiquidUiState(
@@ -1033,10 +1255,17 @@ data class LiquidUiState(
     val executionProjects: List<ExecutionProjectItem> = LocalLiquidCoreBridge.defaultExecutionProjects(),
     val spatialRadar: SpatialRadarState = LocalLiquidCoreBridge.defaultSpatialRadar(),
     val ephemeralStack: List<EphemeralCard> = emptyList(),
-    // v0.6.0 Pure Intent-First Zero-Chrome Surface State
+    // v0.6.0 / v0.7.0 Pure Intent-First Zero-Chrome Surface State (MUST launch on Empty + onboardingCompleted = true)
     val activeSurface: ActiveSurface = ActiveSurface.Empty,
     val surfaceHistory: List<ActiveSurface> = emptyList(),
     val lastUserPrompt: String? = null,
+    // v0.7.0 Native Interactive Surfaces: Timer, Markets, Notes
+    val timerState: TimerUiState = TimerUiState(),
+    val marketAssets: List<MarketAsset> = QelyaLiveDataService.offlineFallbackMarkets(),
+    val marketsCurrency: String = "EUR",
+    val isMarketsLoading: Boolean = false,
+    val marketsLastUpdatedLabel: String = "Cours de référence",
+    val notes: List<QelyaNote> = QelyaPersistedSnapshot.defaultNotes(),
     val proactivePulses: List<ProactivePulse> = LocalLiquidCoreBridge.defaultProactivePulses(),
     val proactiveRoutines: List<ProactiveRoutine> = LocalLiquidCoreBridge.defaultProactiveRoutines(),
     val autonomyPolicy: AutonomyPolicy = LocalLiquidCoreBridge.defaultAutonomyPolicy(),
@@ -1144,6 +1373,9 @@ interface LiquidCoreBridge {
     suspend fun applyPersistedSnapshot(snapshot: QelyaPersistedSnapshot) {}
 
     fun currentFxSnapshot(): FxRateSnapshot = FxRateSnapshot()
+
+    suspend fun fetchMarkets(forceRefresh: Boolean = false): List<MarketAsset> =
+        QelyaLiveDataService.offlineFallbackMarkets()
 }
 
 object LiquidCurrency {
@@ -1171,7 +1403,8 @@ object LiquidCurrency {
 class LiquidCoreStore(
     private val bridge: LiquidCoreBridge = LocalLiquidCoreBridge(),
     val signer: PaymentChallengeSigner,
-    localStore: QelyaLocalStore? = null
+    localStore: QelyaLocalStore? = null,
+    private val timerScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 ) {
     private val _state = MutableStateFlow(LiquidUiState())
     val state: StateFlow<LiquidUiState> = _state.asStateFlow()
@@ -1181,8 +1414,15 @@ class LiquidCoreStore(
 
     private val cardCacheByHistoryId = linkedMapOf<String, EphemeralCard>()
 
+    @Volatile
+    private var timerJob: Job? = null
+
     fun attachLocalStore(store: QelyaLocalStore) {
         persistentStore = store
+    }
+
+    fun dispose() {
+        cancelTimerTicker()
     }
 
     suspend fun hydrateFromCore() {
@@ -1220,6 +1460,7 @@ class LiquidCoreStore(
                     authProfile = auth,
                     spendingHistory = saved?.spendingHistory ?: it.spendingHistory,
                     cardHistory = saved?.cardHistory ?: it.cardHistory,
+                    notes = sortNotes(saved?.notes ?: it.notes),
                     quizHighScore = saved?.quizHighScore ?: it.quizHighScore,
                     quizBestStreak = saved?.quizBestStreak ?: it.quizBestStreak,
                     onboardingCompleted = saved?.onboardingCompleted ?: it.onboardingCompleted,
@@ -1298,14 +1539,261 @@ class LiquidCoreStore(
         persistCurrentState()
     }
 
-    // MARK: - v0.6.0 Pure Intent-First Surface Navigation & Lifecycle
+    // MARK: - v0.7.0 Persistent Smart Notes Vault
+
+    fun addNote(text: String) {
+        val cleaned = text.trim()
+        if (cleaned.isEmpty()) return
+        val newNote = QelyaNote(
+            id = "note_${UUID.randomUUID().toString().take(8)}",
+            text = cleaned,
+            done = false,
+            pinned = false,
+            createdAtMs = System.currentTimeMillis()
+        )
+        _state.update { current ->
+            current.copy(
+                notes = sortNotes(listOf(newNote) + current.notes),
+                statusNotice = "Note enregistrée"
+            )
+        }
+        persistCurrentState()
+    }
+
+    fun toggleNoteDone(id: String) {
+        _state.update { current ->
+            val updated = current.notes.map { note ->
+                if (note.id == id) note.copy(done = !note.done) else note
+            }
+            current.copy(notes = sortNotes(updated))
+        }
+        persistCurrentState()
+    }
+
+    fun toggleNotePin(id: String) {
+        _state.update { current ->
+            val updated = current.notes.map { note ->
+                if (note.id == id) note.copy(pinned = !note.pinned) else note
+            }
+            val toggled = updated.find { it.id == id }
+            current.copy(
+                notes = sortNotes(updated),
+                statusNotice = if (toggled?.pinned == true) "Note épinglée" else "Note désépinglée"
+            )
+        }
+        persistCurrentState()
+    }
+
+    fun deleteNote(id: String) {
+        _state.update { current ->
+            current.copy(
+                notes = current.notes.filterNot { it.id == id },
+                statusNotice = "Note supprimée"
+            )
+        }
+        persistCurrentState()
+    }
+
+    private fun sortNotes(notes: List<QelyaNote>): List<QelyaNote> =
+        notes.sortedWith(
+            compareByDescending<QelyaNote> { it.pinned }
+                .thenBy { it.done }
+                .thenByDescending { it.createdAtMs }
+        )
+
+    // MARK: - v0.7.0 Interactive Timer / Pomodoro / Stopwatch Engine
+
+    fun startOrPauseTimer() {
+        val current = _state.value.timerState
+        if (current.isRunning) {
+            cancelTimerTicker()
+            _state.update { it.copy(timerState = it.timerState.copy(isRunning = false)) }
+        } else {
+            val prepared = if (!current.isStopwatch && current.remainingSeconds <= 0) {
+                current.copy(remainingSeconds = max(1, current.totalSeconds), completed = false, isRunning = true)
+            } else {
+                current.copy(completed = false, isRunning = true)
+            }
+            _state.update { it.copy(timerState = prepared) }
+            startTimerTicker()
+        }
+    }
+
+    fun resetTimer() {
+        cancelTimerTicker()
+        _state.update { state ->
+            val t = state.timerState
+            state.copy(
+                timerState = t.copy(
+                    remainingSeconds = if (t.isStopwatch) 0 else t.totalSeconds,
+                    isRunning = false,
+                    completed = false
+                )
+            )
+        }
+    }
+
+    fun addTimerSeconds(delta: Int) {
+        if (delta == 0) return
+        _state.update { state ->
+            val t = state.timerState
+            val nextRemaining = max(0, t.remainingSeconds + delta)
+            val nextTotal = if (!t.isStopwatch) max(t.totalSeconds, nextRemaining) else t.totalSeconds
+            val completed = !t.isStopwatch && nextRemaining == 0
+            if (completed) cancelTimerTicker()
+            state.copy(
+                timerState = t.copy(
+                    totalSeconds = nextTotal,
+                    remainingSeconds = nextRemaining,
+                    completed = completed,
+                    isRunning = if (completed) false else t.isRunning
+                )
+            )
+        }
+    }
+
+    fun selectTimerPreset(seconds: Int, label: String) {
+        cancelTimerTicker()
+        val safeSeconds = max(1, seconds)
+        _state.update { state ->
+            state.copy(
+                timerState = TimerUiState(
+                    label = label.ifBlank { "Minuteur" },
+                    totalSeconds = safeSeconds,
+                    remainingSeconds = safeSeconds,
+                    isRunning = false,
+                    isStopwatch = false,
+                    completed = false
+                )
+            )
+        }
+    }
+
+    fun startStopwatch(label: String = "Chronomètre") {
+        cancelTimerTicker()
+        _state.update { state ->
+            state.copy(
+                timerState = TimerUiState(
+                    label = label.ifBlank { "Chronomètre" },
+                    totalSeconds = 0,
+                    remainingSeconds = 0,
+                    isRunning = true,
+                    isStopwatch = true,
+                    completed = false
+                )
+            )
+        }
+        startTimerTicker()
+    }
+
+    private fun configureAndStartTimer(spec: TimerSpec) {
+        cancelTimerTicker()
+        val next = if (spec.isStopwatch) {
+            TimerUiState(
+                label = spec.label,
+                totalSeconds = 0,
+                remainingSeconds = 0,
+                isRunning = true,
+                isStopwatch = true,
+                completed = false
+            )
+        } else {
+            val safeSeconds = max(1, spec.seconds)
+            TimerUiState(
+                label = spec.label,
+                totalSeconds = safeSeconds,
+                remainingSeconds = safeSeconds,
+                isRunning = true,
+                isStopwatch = false,
+                completed = false
+            )
+        }
+        _state.update { it.copy(timerState = next) }
+        startTimerTicker()
+    }
+
+    private fun startTimerTicker() {
+        cancelTimerTicker()
+        timerJob = timerScope.launch {
+            while (isActive) {
+                delay(1000L)
+                var finishedLabel: String? = null
+                var shouldStop = false
+                _state.update { state ->
+                    val t = state.timerState
+                    if (!t.isRunning) {
+                        shouldStop = true
+                        state
+                    } else if (t.isStopwatch) {
+                        state.copy(timerState = t.copy(remainingSeconds = t.remainingSeconds + 1))
+                    } else {
+                        val next = max(0, t.remainingSeconds - 1)
+                        if (next == 0) {
+                            shouldStop = true
+                            finishedLabel = t.label
+                            state.copy(
+                                timerState = t.copy(remainingSeconds = 0, isRunning = false, completed = true),
+                                statusNotice = "${t.label} terminé !"
+                            )
+                        } else {
+                            state.copy(timerState = t.copy(remainingSeconds = next))
+                        }
+                    }
+                }
+                if (shouldStop || finishedLabel != null) break
+            }
+        }
+    }
+
+    private fun cancelTimerTicker() {
+        timerJob?.cancel()
+        timerJob = null
+    }
+
+    // MARK: - v0.7.0 Live Crypto & Markets Surface
+
+    suspend fun refreshMarkets(forceRefresh: Boolean = false) {
+        _state.update { it.copy(isMarketsLoading = true) }
+        runCatching {
+            val assets = bridge.fetchMarkets(forceRefresh)
+            val isLive = assets.any { it.isLive }
+            _state.update {
+                it.copy(
+                    marketAssets = assets,
+                    isMarketsLoading = false,
+                    marketsLastUpdatedLabel = if (isLive) "CoinGecko · En direct" else "Cours de référence · Hors ligne"
+                )
+            }
+        }.onFailure {
+            _state.update { it.copy(isMarketsLoading = false) }
+        }
+    }
+
+    fun setMarketsCurrency(currency: String) {
+        val normalized = if (currency.equals("USD", ignoreCase = true)) "USD" else "EUR"
+        _state.update {
+            it.copy(
+                marketsCurrency = normalized,
+                statusNotice = if (normalized == "USD") "Marchés affichés en dollars ($)" else "Marchés affichés en euros (€)"
+            )
+        }
+    }
+
+    fun toggleMarketsCurrency() {
+        val next = if (_state.value.marketsCurrency == "EUR") "USD" else "EUR"
+        setMarketsCurrency(next)
+    }
+
+    // MARK: - v0.6.0 / v0.7.0 Pure Intent-First Surface Navigation & Lifecycle
 
     fun clearSurface() {
+        cancelTimerTicker()
         _state.update {
             it.copy(
                 activeSurface = ActiveSurface.Empty,
                 ephemeralStack = emptyList(),
                 surfaceHistory = emptyList(),
+                timerState = it.timerState.copy(isRunning = false),
                 lastUserPrompt = null,
                 omniQueryText = "",
                 isLiveIntentLoading = false,
@@ -1318,10 +1806,12 @@ class LiquidCoreStore(
     fun navigateBackSurface() {
         _state.update { current ->
             if (current.surfaceHistory.isEmpty()) {
+                cancelTimerTicker()
                 current.copy(
                     activeSurface = ActiveSurface.Empty,
                     ephemeralStack = emptyList(),
                     surfaceHistory = emptyList(),
+                    timerState = current.timerState.copy(isRunning = false),
                     lastUserPrompt = null,
                     isLiveIntentLoading = false,
                     liveIntentStageLabel = null,
@@ -1347,6 +1837,24 @@ class LiquidCoreStore(
         if (surface is ActiveSurface.Empty) {
             clearSurface()
             return
+        }
+        if (surface is ActiveSurface.Timer) {
+            val currentTimer = _state.value.timerState
+            if (!currentTimer.isRunning) {
+                val isStopwatch = surface.initialSeconds <= 0
+                _state.update {
+                    it.copy(
+                        timerState = TimerUiState(
+                            label = surface.label,
+                            totalSeconds = if (isStopwatch) 0 else surface.initialSeconds,
+                            remainingSeconds = if (isStopwatch) 0 else surface.initialSeconds,
+                            isRunning = false,
+                            isStopwatch = isStopwatch,
+                            completed = false
+                        )
+                    )
+                }
+            }
         }
         openSurfaceInternal(surface = surface, userPrompt = null, clearQuery = false)
     }
@@ -1387,7 +1895,11 @@ class LiquidCoreStore(
         ActiveSurface.Timeline -> MasterCardKind.LIVING_TIMELINE
         ActiveSurface.Projects -> MasterCardKind.EXECUTION_DECK
         ActiveSurface.Nearby -> MasterCardKind.SPATIAL_RADAR
-        ActiveSurface.Empty, is ActiveSurface.Generated -> null
+        ActiveSurface.Empty,
+        is ActiveSurface.Timer,
+        ActiveSurface.Markets,
+        ActiveSurface.Notes,
+        is ActiveSurface.Generated -> null
     }
 
     fun dismissActiveCard() = dismissTopEphemeralCard()
@@ -1415,6 +1927,40 @@ class LiquidCoreStore(
         val trimmed = rawQuery.trim()
         if (trimmed.isEmpty()) return
 
+        // 1. Conversational Follow-Up Context Resolution (checks activeSurface first)
+        val followUpOutcome = tryResolveContextualFollowUp(trimmed)
+        when (followUpOutcome) {
+            ContextualFollowUpOutcome.Handled -> return
+            is ContextualFollowUpOutcome.RewriteToQuery -> {
+                dispatchGeneratedCardIntent(followUpOutcome.rewrittenQuery, displayPrompt = trimmed)
+                return
+            }
+            ContextualFollowUpOutcome.NotMatched -> Unit
+        }
+
+        // 2. Quick Note Capture ("note : acheter du lait", "note rappeler Dr Martin") -> save + open Notes!
+        QelyaIntentRouter.parseQuickNoteCapture(trimmed)?.let { noteText ->
+            addNote(noteText)
+            openSurfaceInternal(
+                surface = ActiveSurface.Notes,
+                userPrompt = trimmed,
+                clearQuery = true
+            )
+            return
+        }
+
+        // 3. Natural Timer / Pomodoro / Stopwatch Capture -> configure, start ticking & open Timer!
+        QelyaIntentRouter.parseTimerIntent(trimmed)?.let { spec ->
+            configureAndStartTimer(spec)
+            openSurfaceInternal(
+                surface = ActiveSurface.Timer(initialSeconds = spec.seconds, label = spec.label),
+                userPrompt = trimmed,
+                clearQuery = true
+            )
+            return
+        }
+
+        // 4. Standard Pure Intent-First Classification
         when (val route = QelyaIntentRouter.classify(trimmed)) {
             IntentRoute.Clear -> {
                 clearSurface()
@@ -1426,21 +1972,143 @@ class LiquidCoreStore(
                     userPrompt = trimmed,
                     clearQuery = true
                 )
+                if (route.surface is ActiveSurface.Markets) {
+                    refreshMarkets(forceRefresh = false)
+                }
                 return
             }
             IntentRoute.Generated -> Unit
         }
 
+        dispatchGeneratedCardIntent(trimmed, displayPrompt = trimmed)
+    }
+
+    private sealed interface ContextualFollowUpOutcome {
+        data object NotMatched : ContextualFollowUpOutcome
+        data object Handled : ContextualFollowUpOutcome
+        data class RewriteToQuery(val rewrittenQuery: String) : ContextualFollowUpOutcome
+    }
+
+    private suspend fun tryResolveContextualFollowUp(trimmed: String): ContextualFollowUpOutcome {
+        val lower = trimmed.lowercase(Locale.FRANCE).trim(' ', '?', '!', '.')
+        val currentSurface = _state.value.activeSurface
+
+        // A. Follow-up while on a Weather card: "et à Dakar ?", "et Lyon ?", "à Tokyo ?"
+        if (currentSurface is ActiveSurface.Generated &&
+            currentSurface.card.nodes.any { it is PrimitiveNode.WeatherWidget }
+        ) {
+            val weatherFollowUp = Regex("""(?i)^(?:et\s+(?:(?:à|a|pour|dans|demain\s+[àa])\s+)?|(?:à|a)\s+)([a-zA-ZÀ-ÿ' -]{2,32})[?!.]*$""")
+                .find(trimmed)
+            if (weatherFollowUp != null) {
+                val city = weatherFollowUp.groupValues[1].trim()
+                if (city.isNotBlank() && city.lowercase(Locale.FRANCE) !in setOf("demain", "ce soir", "plus tard")) {
+                    return ContextualFollowUpOutcome.RewriteToQuery("météo $city")
+                }
+            }
+        }
+
+        // B. Follow-up while on ActiveSurface.Timer
+        if (currentSurface is ActiveSurface.Timer) {
+            if (lower in setOf("pause", "stop", "arrête", "arrete", "suspend", "suspends")) {
+                if (_state.value.timerState.isRunning) startOrPauseTimer()
+                _state.update { it.copy(omniQueryText = "", lastUserPrompt = trimmed, statusNotice = "Minuteur en pause") }
+                return ContextualFollowUpOutcome.Handled
+            }
+            if (lower in setOf("reprends", "reprendre", "démarre", "demarre", "start", "continue", "go", "play", "relance")) {
+                if (!_state.value.timerState.isRunning) startOrPauseTimer()
+                _state.update { it.copy(omniQueryText = "", lastUserPrompt = trimmed, statusNotice = "Minuteur relancé") }
+                return ContextualFollowUpOutcome.Handled
+            }
+            if (lower in setOf("reset", "réinitialise", "reinitialise", "remets à zéro", "remets a zero", "recommence")) {
+                resetTimer()
+                _state.update { it.copy(omniQueryText = "", lastUserPrompt = trimmed, statusNotice = "Minuteur réinitialisé") }
+                return ContextualFollowUpOutcome.Handled
+            }
+            val isAdd = lower.startsWith("ajoute") || lower.startsWith("rajoute") || lower.startsWith("+") || lower.startsWith("plus ")
+            val isSub = lower.startsWith("enlève") || lower.startsWith("enleve") || lower.startsWith("retire") || lower.startsWith("-") || lower.startsWith("moins ")
+            if (isAdd || isSub) {
+                val delta = QelyaIntentRouter.parseDurationSeconds(trimmed)
+                if (delta != null && delta > 0) {
+                    val signed = if (isSub) -delta else delta
+                    addTimerSeconds(signed)
+                    val label = QelyaIntentRouter.formatCompactDuration(delta)
+                    _state.update {
+                        it.copy(
+                            omniQueryText = "",
+                            lastUserPrompt = trimmed,
+                            statusNotice = if (isSub) "-$label sur le minuteur" else "+$label ajoutées au minuteur"
+                        )
+                    }
+                    return ContextualFollowUpOutcome.Handled
+                }
+            }
+        }
+
+        // C. Follow-up while on ActiveSurface.Markets
+        if (currentSurface is ActiveSurface.Markets) {
+            if (lower in setOf("en dollars", "en dollar", "en usd", "dollars", "dollar", "usd", "$")) {
+                setMarketsCurrency("USD")
+                _state.update { it.copy(omniQueryText = "", lastUserPrompt = trimmed) }
+                return ContextualFollowUpOutcome.Handled
+            }
+            if (lower in setOf("en euros", "en euro", "en eur", "euros", "euro", "eur", "€")) {
+                setMarketsCurrency("EUR")
+                _state.update { it.copy(omniQueryText = "", lastUserPrompt = trimmed) }
+                return ContextualFollowUpOutcome.Handled
+            }
+            if (lower in setOf("actualise", "actualiser", "rafraîchis", "rafraichis", "refresh", "mettre à jour", "mets à jour")) {
+                _state.update { it.copy(omniQueryText = "", lastUserPrompt = trimmed) }
+                refreshMarkets(forceRefresh = true)
+                return ContextualFollowUpOutcome.Handled
+            }
+        }
+
+        // D. Follow-up while on ActiveSurface.Bank ("gèle Netflix", "dégèle Netflix")
+        if (currentSurface is ActiveSurface.Bank) {
+            val freezeMatch = Regex("""(?i)^(g[èe]le|geler|bloque|bloquer|coupe|couper|freeze)\s+(.+)$""").find(trimmed)
+            val unfreezeMatch = Regex("""(?i)^(d[ée]g[èe]le|degeler|d[ée]bloque|debloquer|r[ée]active|reactiver|unfreeze)\s+(.+)$""").find(trimmed)
+            val targetName = (freezeMatch ?: unfreezeMatch)?.groupValues?.getOrNull(2)?.trim()
+            if (!targetName.isNullOrBlank()) {
+                val sub = _state.value.vaultState.subscriptions.firstOrNull { sub ->
+                    sub.merchantName.contains(targetName, ignoreCase = true) ||
+                        sub.id.contains(targetName.replace(" ", ""), ignoreCase = true)
+                }
+                if (sub != null) {
+                    val targetStatus = if (freezeMatch != null) VirtualCardStatus.Frozen else VirtualCardStatus.Active
+                    updateSubscriptionStatus(sub.id, targetStatus)
+                    _state.update { it.copy(omniQueryText = "", lastUserPrompt = trimmed) }
+                    return ContextualFollowUpOutcome.Handled
+                }
+            }
+        }
+
+        // E. Follow-up while on ActiveSurface.Notes ("ajoute acheter du café", "+ prendre du pain")
+        if (currentSurface is ActiveSurface.Notes) {
+            val addMatch = Regex("""(?i)^(?:ajoute|ajouter|\+)\s+(.+)$""").find(trimmed)
+            if (addMatch != null) {
+                val content = addMatch.groupValues[1].trim()
+                if (content.length >= 2) {
+                    addNote(content.replaceFirstChar { it.titlecase(Locale.FRANCE) })
+                    _state.update { it.copy(omniQueryText = "", lastUserPrompt = trimmed) }
+                    return ContextualFollowUpOutcome.Handled
+                }
+            }
+        }
+
+        return ContextualFollowUpOutcome.NotMatched
+    }
+
+    private suspend fun dispatchGeneratedCardIntent(query: String, displayPrompt: String) {
         _state.update {
             it.copy(
                 isLiveIntentLoading = true,
-                liveIntentStageLabel = loadingStageForQuery(trimmed),
-                lastUserPrompt = trimmed,
+                liveIntentStageLabel = loadingStageForQuery(query),
+                lastUserPrompt = displayPrompt,
                 lastErrorMessage = null
             )
         }
         runCatching {
-            val card = bridge.dispatchTelegraphicIntent(trimmed, _state.value.activeEphemeralCard?.cardId)
+            val card = bridge.dispatchTelegraphicIntent(query, _state.value.activeEphemeralCard?.cardId)
             val fxDate = bridge.currentFxSnapshot().date
             _state.update {
                 it.copy(
@@ -1449,7 +2117,7 @@ class LiquidCoreStore(
                     lastFxDate = fxDate
                 )
             }
-            pushOrReplaceCard(card, clearQuery = true, recordQuery = trimmed, userPrompt = trimmed)
+            pushOrReplaceCard(card, clearQuery = true, recordQuery = query, userPrompt = displayPrompt)
         }.onFailure { err ->
             _state.update {
                 it.copy(
@@ -2101,7 +2769,8 @@ class LiquidCoreStore(
                 hapticsEnabled = current.hapticsEnabled,
                 spendingHistory = current.spendingHistory,
                 cachedFxRates = if (fx.isLive) fx.rates else emptyMap(),
-                cachedFxDate = if (fx.isLive) fx.date else current.lastFxDate
+                cachedFxDate = if (fx.isLive) fx.date else current.lastFxDate,
+                notes = current.notes
             )
         )
     }
@@ -2110,6 +2779,10 @@ class LiquidCoreStore(
         val lower = query.lowercase(Locale.FRANCE)
         return when {
             lower.contains("météo") || lower.contains("meteo") || lower.contains("pluie") || lower.contains("weather") -> "Météo en direct…"
+            QelyaIntentRouter.isNewsQuery(lower) -> "Actualités Franceinfo…"
+            QelyaIntentRouter.isTranslationQuery(lower) -> "Traduction en direct…"
+            QelyaIntentRouter.isTravelQuery(lower) -> "Itinéraire & météo en direct…"
+            QelyaIntentRouter.isRecipeQuery(lower) -> "Préparation de la recette…"
             lower.contains("usd") || lower.contains("eur") || lower.contains("yen") || lower.contains("devise") || lower.contains("convertir") -> "Taux BCE en direct…"
             lower.startsWith("qui est") || lower.startsWith("c'est quoi") || lower.startsWith("explique") || lower.startsWith("qu'est-ce") -> "Recherche Wikipédia…"
             else -> "Création de l'interface…"
@@ -2157,6 +2830,9 @@ class LocalLiquidCoreBridge(
     override suspend fun bootstrapAuthProfile(): AuthUserProfile = mutex.withLock { authProfile }
 
     override fun currentFxSnapshot(): FxRateSnapshot = liveData.currentFxSnapshot()
+
+    override suspend fun fetchMarkets(forceRefresh: Boolean): List<MarketAsset> =
+        liveData.fetchLiveMarkets(forceRefresh)
 
     override suspend fun applyPersistedSnapshot(snapshot: QelyaPersistedSnapshot) = mutex.withLock {
         val hydratedSubs = vault.subscriptions.map { sub ->
@@ -2217,6 +2893,37 @@ class LocalLiquidCoreBridge(
                 ?: QelyaLiveDataService.offlineFallbackWeather(trimmed)
             val elapsed = max(12, (System.currentTimeMillis() - startedMs).toInt())
             return buildWeatherCard(cardId, weatherData, elapsed)
+        }
+
+        // 1b. Live Translator (MyMemory API + offline FR↔EN/ES/DE/IT/JA/AR dictionary)
+        if (QelyaIntentRouter.isTranslationQuery(lower)) {
+            val startedMs = System.currentTimeMillis()
+            val translation = liveData.fetchLiveTranslation(trimmed)
+            val elapsed = max(12, (System.currentTimeMillis() - startedMs).toInt())
+            return buildTranslationCard(cardId, translation, elapsed)
+        }
+
+        // 1c. Live French News (Franceinfo RSS + editorial offline fallback)
+        if (QelyaIntentRouter.isNewsQuery(lower)) {
+            val startedMs = System.currentTimeMillis()
+            val headlines = liveData.fetchLiveNews(maxItems = 6)
+            val elapsed = max(14, (System.currentTimeMillis() - startedMs).toInt())
+            return buildNewsCard(cardId, headlines, elapsed)
+        }
+
+        // 1d. Rich Travel Itinerary Card (live Open-Meteo weather + estimated budget + multi-day timeline)
+        if (QelyaIntentRouter.isTravelQuery(lower)) {
+            val startedMs = System.currentTimeMillis()
+            val destination = extractTravelDestination(trimmed)
+            val weatherData = liveData.fetchLiveWeather("météo $destination")
+                ?: QelyaLiveDataService.offlineFallbackWeather("météo $destination")
+            val elapsed = max(16, (System.currentTimeMillis() - startedMs).toInt())
+            return buildTravelItineraryCard(cardId, destination, weatherData, elapsed)
+        }
+
+        // 1e. Rich Interactive Recipe Card (ingredients + steps + cooking time + one-tap timer chip)
+        if (QelyaIntentRouter.isRecipeQuery(lower)) {
+            return buildRecipeCard(cardId, trimmed)
         }
 
         // 2. Live ECB FX & Smart Math / Finance Calculator
@@ -2852,8 +3559,467 @@ class LocalLiquidCoreBridge(
             )
         ),
         latencyMs = latencyMs,
-        suggestedVoiceMutations = listOf("Météo à Dakar", "Météo à Tokyo", "Météo à Lyon")
+        suggestedVoiceMutations = listOf("Et à Dakar ?", "Et Lyon ?", "Météo à Tokyo")
     )
+
+    private fun buildNewsCard(
+        cardId: Long,
+        headlines: List<NewsHeadline>,
+        latencyMs: Int
+    ): EphemeralCard {
+        val isLive = headlines.any { it.isLive }
+        val sourceLabel = if (isLive) "Franceinfo · En direct" else "Franceinfo · Hors ligne"
+        val items = headlines.mapIndexed { idx, item ->
+            FilteredListItem(
+                id = "news_$idx",
+                title = item.title,
+                subtitle = item.summary,
+                priceLabel = item.publishedAt,
+                tags = listOf(if (item.isLive) "En direct" else "Sélection", "Franceinfo"),
+                compatible = true
+            )
+        }
+        return EphemeralCard(
+            cardId = cardId,
+            title = "Actualités à la une",
+            subtitle = "${headlines.size} dépêches vérifiées · Franceinfo",
+            sourceLabel = sourceLabel,
+            tone = SemanticTone.ACTION,
+            nodes = listOf(
+                PrimitiveNode.HeaderStat(
+                    "stat_news",
+                    HeaderStatData(
+                        title = "FIL D'ACTUALITÉ",
+                        value = "${headlines.size} titres",
+                        unit = if (isLive) "Flux RSS en direct" else "Édition hors ligne",
+                        deltaBadge = if (isLive) "Direct" else "Hors ligne",
+                        tone = SemanticTone.ACTION
+                    )
+                ),
+                PrimitiveNode.FilteredList(
+                    "list_news",
+                    FilteredListData(
+                        heading = "DERNIÈRES DÉPÊCHES",
+                        filterTags = listOf("En direct", "Franceinfo"),
+                        items = items
+                    )
+                ),
+                PrimitiveNode.ActionChipRow(
+                    "news_chips",
+                    listOf(
+                        ActionChipItem("n_wx", "Météo Paris", "météo paris", SemanticTone.ACTION),
+                        ActionChipItem("n_mkt", "Marchés Crypto", "marchés crypto", SemanticTone.FINANCE),
+                        ActionChipItem("n_quiz", "Quiz Culture G", "quiz culture g", SemanticTone.ACTION)
+                    )
+                )
+            ),
+            latencyMs = latencyMs,
+            suggestedVoiceMutations = listOf("Météo à Paris", "Marchés crypto", "Quiz actualité")
+        )
+    }
+
+    private fun buildTranslationCard(
+        cardId: Long,
+        result: TranslationResult,
+        latencyMs: Int
+    ): EphemeralCard {
+        val sourceBadge = if (result.isLive) "MyMemory · En direct" else "Dictionnaire Qelya · Hors ligne"
+        val keyFacts = buildList {
+            add(KeyFact("Original", result.sourceText))
+            add(KeyFact("Traduction (${result.targetLangLabel})", result.translatedText))
+            if (!result.pronunciationHint.isNullOrBlank()) {
+                add(KeyFact("Prononciation", result.pronunciationHint))
+            }
+            add(KeyFact("Paire", "${result.sourceLang.uppercase(Locale.US)} → ${result.targetLang.uppercase(Locale.US)}"))
+        }
+        val otherTargets = listOf("anglais", "espagnol", "japonais", "arabe", "allemand")
+            .filterNot { it.equals(result.targetLangLabel, ignoreCase = true) }
+            .take(3)
+        val chips = otherTargets.mapIndexed { idx, lang ->
+            ActionChipItem(
+                id = "tr_$idx",
+                label = "En ${lang.replaceFirstChar { it.titlecase(Locale.FRANCE) }}",
+                intentCommand = "traduis ${result.sourceText} en $lang",
+                tone = SemanticTone.ACTION
+            )
+        }
+        return EphemeralCard(
+            cardId = cardId,
+            title = "Traduction · ${result.targetLangLabel}",
+            subtitle = "« ${result.sourceText} »",
+            sourceLabel = sourceBadge,
+            tone = SemanticTone.ACTION,
+            nodes = listOf(
+                PrimitiveNode.HeaderStat(
+                    "stat_tr",
+                    HeaderStatData(
+                        title = result.targetLangLabel.uppercase(Locale.FRANCE),
+                        value = result.translatedText,
+                        unit = result.pronunciationHint ?: "${result.sourceLang.uppercase(Locale.US)} → ${result.targetLang.uppercase(Locale.US)}",
+                        deltaBadge = if (result.isLive) "En direct" else "Hors ligne",
+                        tone = SemanticTone.ACTION
+                    )
+                ),
+                PrimitiveNode.KnowledgeCard(
+                    "know_tr",
+                    KnowledgeCardData(
+                        entityTitle = result.translatedText,
+                        categoryBadge = "TRADUCTEUR · ${result.targetLangLabel.uppercase(Locale.FRANCE)}",
+                        subtitle = "Phrase source : « ${result.sourceText} »",
+                        summary = result.pronunciationHint
+                            ?: "Traduction instantanée vers ${result.targetLangLabel} prête à partager ou copier.",
+                        imageKey = null,
+                        keyFacts = keyFacts,
+                        sections = listOf(
+                            KnowledgeSection(
+                                "Usage rapide",
+                                "Tapez une autre langue ci-dessous pour traduire immédiatement la même phrase."
+                            )
+                        ),
+                        sources = listOf(KnowledgeSource(sourceBadge, "mymemory.translated.net")),
+                        sourceBadge = sourceBadge,
+                        isLiveSource = result.isLive
+                    )
+                ),
+                PrimitiveNode.ActionChipRow("tr_chips", chips)
+            ),
+            latencyMs = latencyMs,
+            suggestedVoiceMutations = listOf(
+                "Traduis ${result.sourceText} en espagnol",
+                "Traduis ${result.sourceText} en japonais"
+            )
+        )
+    }
+
+    private fun extractTravelDestination(rawQuery: String): String {
+        var cleaned = rawQuery.trim()
+        val prefixes = listOf(
+            "voyage à ", "voyage a ", "voyage au ", "voyage en ",
+            "week-end à ", "week-end a ", "weekend à ", "weekend a ",
+            "séjour à ", "sejour à ", "séjour a ", "sejour a ",
+            "itinéraire à ", "itineraire à ", "itinéraire a ", "itineraire a ",
+            "itinéraire ", "itineraire ", "visiter ", "trip to "
+        )
+        val lower = cleaned.lowercase(Locale.FRANCE)
+        for (prefix in prefixes) {
+            val idx = lower.indexOf(prefix)
+            if (idx >= 0) {
+                cleaned = cleaned.substring(idx + prefix.length).trim()
+                break
+            }
+        }
+        cleaned = cleaned
+            .replace(Regex("""(?i)\b(\d+\s*jours?|en\s+\d+\s*jours?|pas\s+cher|famille)\b"""), "")
+            .trim(' ', '?', '!', '.', ',', ':', ';')
+        return cleaned.ifBlank { "Tokyo" }
+            .split(Regex("""\s+"""))
+            .joinToString(" ") { part -> part.replaceFirstChar { it.titlecase(Locale.FRANCE) } }
+    }
+
+    private data class TravelTemplate(
+        val city: String,
+        val country: String,
+        val durationLabel: String,
+        val budgetDisplay: String,
+        val budgetDetail: String,
+        val currencyChip: String?,
+        val days: List<List<String>>
+    )
+
+    private fun buildTravelItineraryCard(
+        cardId: Long,
+        destination: String,
+        weatherData: WeatherWidgetData,
+        latencyMs: Int
+    ): EphemeralCard {
+        val key = destination.lowercase(Locale.FRANCE)
+        val template = when {
+            key.contains("tokyo") -> TravelTemplate(
+                city = "Tokyo",
+                country = "Japon",
+                durationLabel = "3 jours · Essentiel",
+                budgetDisplay = "1 450 €",
+                budgetDetail = "Vol A/R + Hôtel 3 nuits + Suica & repas",
+                currencyChip = "100 EUR en JPY",
+                days = listOf(
+                    listOf("Jour 1", "Asakusa & Sensō-ji", "Croisière Sumida + Shibuya Sky", "Izakaya à Omoide Yokocho"),
+                    listOf("Jour 2", "Sanctuaire Meiji & Harajuku", "Omotesandō & Nezu Museum", "Ramen & vue de nuit à Shinjuku"),
+                    listOf("Jour 3", "Marché de Tsukiji", "Jardins impériaux & Ginza", "Dîner sushi comptoir à Daikanyama")
+                )
+            )
+            key.contains("rome") || key.contains("roma") -> TravelTemplate(
+                city = "Rome",
+                country = "Italie",
+                durationLabel = "Week-end · 3 jours",
+                budgetDisplay = "540 €",
+                budgetDetail = "Vol A/R + Boutique hôtel + Trattorias",
+                currencyChip = null,
+                days = listOf(
+                    listOf("Jour 1", "Colisée & Forum Romain", "Fontaine de Trevi & Panthéon", "Carbonara dans le Trastevere"),
+                    listOf("Jour 2", "Vatican & Chapelle Sixtine", "Château Saint-Ange & Piazza Navona", "Aperitivo sur les toits de Monti"),
+                    listOf("Jour 3", "Villa Borghèse & Pincio", "Marché Campo de' Fiori", "Gelato artisanal avant le retour")
+                )
+            )
+            key.contains("lisbonne") || key.contains("lisboa") || key.contains("lisbon") -> TravelTemplate(
+                city = "Lisbonne",
+                country = "Portugal",
+                durationLabel = "3 jours · Soleil & Collines",
+                budgetDisplay = "490 €",
+                budgetDetail = "Vol A/R + Hôtel Baixa + Tram 28 & Pastéis",
+                currencyChip = null,
+                days = listOf(
+                    listOf("Jour 1", "Tram 28 & Alfama", "Château Saint-Georges & Miradouros", "Dîner Fado & poissons grillés"),
+                    listOf("Jour 2", "Tour de Belém & Pastéis", "LX Factory & Pont du 25 Avril", "Coucher de soleil au bord du Tage"),
+                    listOf("Jour 3", "Chiado & Ascenseur Santa Justa", "Time Out Market & Bairro Alto", "Balade à Príncipe Real")
+                )
+            )
+            key.contains("marrakech") -> TravelTemplate(
+                city = "Marrakech",
+                country = "Maroc",
+                durationLabel = "3 jours · Médina & Atlas",
+                budgetDisplay = "520 €",
+                budgetDetail = "Vol A/R + Riad Médina + Excursions",
+                currencyChip = null,
+                days = listOf(
+                    listOf("Jour 1", "Jardin Majorelle & Musée YSL", "Souks & Palais de la Bahia", "Dîner rooftop place Jemaa el-Fna"),
+                    listOf("Jour 2", "Médersa Ben Youssef", "Hammam traditionnel & thé à la menthe", "Tajine dans le quartier Guéliz"),
+                    listOf("Jour 3", "Escapade désert d'Agafay", "Déjeuner panoramique face à l'Atlas", "Derniers achats artisanaux")
+                )
+            )
+            key.contains("dakar") -> TravelTemplate(
+                city = "Dakar",
+                country = "Sénégal",
+                durationLabel = "3 jours · Atlantique & Culture",
+                budgetDisplay = "780 €",
+                budgetDetail = "Vol A/R + Hôtel Almadies + Île de Gorée",
+                currencyChip = "100 EUR en XOF",
+                days = listOf(
+                    listOf("Jour 1", "Traversée vers l'Île de Gorée", "Maison des Esclaves & ruelles ocre", "Thiéboudienne face à l'océan"),
+                    listOf("Jour 2", "Monument de la Renaissance", "Musée des Civilisations Noires", "Coucher de soleil aux Almadies"),
+                    listOf("Jour 3", "Marché artisanal de Soumbédioune", "Île de Ngor en pirogue", "Musique live & dîner Corniche")
+                )
+            )
+            else -> TravelTemplate(
+                city = destination,
+                country = weatherData.country,
+                durationLabel = "3 jours · Découverte",
+                budgetDisplay = "620 €",
+                budgetDetail = "Transport + Hôtel central + Repas estimés",
+                currencyChip = null,
+                days = listOf(
+                    listOf("Jour 1", "Centre historique & monuments clés", "Quartier piéton & cafés locaux", "Dîner spécialité régionale"),
+                    listOf("Jour 2", "Musée phare & architecture", "Parc panoramique & marché couvert", "Soirée quartier animé"),
+                    listOf("Jour 3", "Balade matinale hors des sentiers", "Boutiques artisanales & brunch", "Retour en fin d'après-midi")
+                )
+            )
+        }
+
+        val chips = buildList {
+            add(ActionChipItem("trv_wx", "Météo ${template.city}", "météo ${template.city}", SemanticTone.ACTION))
+            if (template.currencyChip != null) {
+                add(ActionChipItem("trv_fx", "Convertir devise", template.currencyChip, SemanticTone.FINANCE))
+            }
+            add(ActionChipItem("trv_note", "Enregistrer en note", "note : Préparer voyage à ${template.city}", SemanticTone.ACTION))
+        }
+
+        return EphemeralCard(
+            cardId = cardId,
+            title = "Voyage à ${template.city}",
+            subtitle = "${template.country} · ${template.durationLabel}",
+            sourceLabel = if (weatherData.isLiveSource) "Qelya Voyage · Météo en direct" else "Qelya Voyage",
+            tone = SemanticTone.ACTION,
+            nodes = listOf(
+                PrimitiveNode.HeaderStat(
+                    "stat_travel",
+                    HeaderStatData(
+                        title = "BUDGET ESTIMÉ (${template.durationLabel.uppercase(Locale.FRANCE)})",
+                        value = template.budgetDisplay,
+                        unit = template.budgetDetail,
+                        deltaBadge = "${weatherData.tempC}°C sur place",
+                        tone = SemanticTone.FINANCE
+                    )
+                ),
+                PrimitiveNode.WeatherWidget("wx_travel", weatherData),
+                PrimitiveNode.DataTable(
+                    "tbl_travel",
+                    DataTableData(
+                        caption = "Itinéraire recommandé jour par jour",
+                        columns = listOf("Jour", "Matin", "Après-midi", "Soir"),
+                        rows = template.days,
+                        highlightRow = 0
+                    )
+                ),
+                PrimitiveNode.ActionChipRow("travel_chips", chips)
+            ),
+            latencyMs = latencyMs,
+            suggestedVoiceMutations = listOf(
+                "Météo à ${template.city}",
+                "Note : réserver vol ${template.city}"
+            )
+        )
+    }
+
+    private data class RecipeSpec(
+        val title: String,
+        val originBadge: String,
+        val totalTimeLabel: String,
+        val cookMinutes: Int,
+        val servingsLabel: String,
+        val ingredients: List<FilteredListItem>,
+        val steps: List<List<String>>
+    )
+
+    private fun buildRecipeCard(cardId: Long, rawQuery: String): EphemeralCard {
+        val lower = rawQuery.lowercase(Locale.FRANCE)
+        val recipe = when {
+            lower.contains("carbonara") -> RecipeSpec(
+                title = "Spaghetti alla Carbonara",
+                originBadge = "ITALIE · RECETTE AUTHENTIQUE (SANS CRÈME)",
+                totalTimeLabel = "25 min",
+                cookMinutes = 11,
+                servingsLabel = "4 pers. · Facile",
+                ingredients = listOf(
+                    FilteredListItem("ing_1", "Spaghetti ou Rigatoni", "Pâtes au bronze al dente", "400 g", listOf("Base"), true),
+                    FilteredListItem("ing_2", "Guanciale", "Coupé en lardons épais", "150 g", listOf("Frais"), true),
+                    FilteredListItem("ing_3", "Jaunes d'œufs frais", "4 jaunes + 1 œuf entier", "5 pièces", listOf("Frais"), true),
+                    FilteredListItem("ing_4", "Pecorino Romano AOP", "Fraîchement râpé fin", "100 g", listOf("Frais"), true),
+                    FilteredListItem("ing_5", "Poivre noir concassé", "Torréfié à sec", "2 c. à café", listOf("Épices"), true)
+                ),
+                steps = listOf(
+                    listOf("1 · 4 min", "Saisir le guanciale", "Faire dorer à feu moyen sans huile jusqu'à ce qu'il soit croustillant."),
+                    listOf("2 · 3 min", "Crème œufs-pecorino", "Mélanger jaunes, pecorino râpé, poivre concassé et 2 c. à s. d'eau de cuisson."),
+                    listOf("3 · 11 min", "Cuire les pâtes", "Cuire al dente dans une eau peu salée (le pecorino et le guanciale salent déjà)."),
+                    listOf("4 · 2 min", "Émulsion hors du feu", "Mélanger pâtes, guanciale et crème d'œufs HORS DU FEU avec un peu d'eau amidonnée.")
+                )
+            )
+            lower.contains("thiéboudienne") || lower.contains("thieboudienne") || lower.contains("ceebu") -> RecipeSpec(
+                title = "Thiéboudienne (Ceebu Jën)",
+                originBadge = "SÉNÉGAL · PLAT NATIONAL",
+                totalTimeLabel = "1h15",
+                cookMinutes = 45,
+                servingsLabel = "6 pers. · Traditionnel",
+                ingredients = listOf(
+                    FilteredListItem("ing_1", "Mérou ou Thiof frais", "Coupé en gros darnes, farci au roff", "1,2 kg", listOf("Frais"), true),
+                    FilteredListItem("ing_2", "Riz brisé parfumé", "Lavé 3 fois puis précuit vapeur", "750 g", listOf("Base"), true),
+                    FilteredListItem("ing_3", "Légumes du marché", "Manioc, patate douce, carotte, chou, aubergine", "1,5 kg", listOf("Frais"), true),
+                    FilteredListItem("ing_4", "Concentré de tomate & oignons", "Base de la sauce rouge mijotée", "140 g", listOf("Base"), true),
+                    FilteredListItem("ing_5", "Roff (persil, ail, piment, yett)", "Farce aromatique & poisson séché", "1 bouquet", listOf("Épices"), true)
+                ),
+                steps = listOf(
+                    listOf("1 · 15 min", "Préparer le roff", "Piler persil, ail, piment et poivre ; inciser le poisson et le farcir généreusement."),
+                    listOf("2 · 15 min", "Saisir & sauce tomate", "Dorer le poisson puis faire revenir oignons, concentré de tomate, yett et 1,5 L d'eau."),
+                    listOf("3 · 30 min", "Mijoter les légumes", "Ajouter manioc, carottes, chou, patate douce et poisson ; retirer dès qu'ils sont tendres."),
+                    listOf("4 · 20 min", "Cuire le riz brisé", "Verser le riz dans le bouillon filtré et cuire à feu doux à couvert jusqu'à absorption.")
+                )
+            )
+            lower.contains("crêpe") || lower.contains("crepe") -> RecipeSpec(
+                title = "Crêpes légères maison",
+                originBadge = "BRETAGNE · PÂTE INRATABLE",
+                totalTimeLabel = "30 min",
+                cookMinutes = 15,
+                servingsLabel = "15 crêpes · Facile",
+                ingredients = listOf(
+                    FilteredListItem("ing_1", "Farine de blé T45", "Tamisées pour zéro grumeau", "250 g", listOf("Base"), true),
+                    FilteredListItem("ing_2", "Œufs entiers", "À température ambiante", "3 pièces", listOf("Frais"), true),
+                    FilteredListItem("ing_3", "Lait demi-écrémé", "Versé progressivement", "50 cl", listOf("Frais"), true),
+                    FilteredListItem("ing_4", "Beurre demi-sel fondu", "Pour le moelleux", "40 g", listOf("Frais"), true),
+                    FilteredListItem("ing_5", "Vanille ou fleur d'oranger", "Parfum léger + 2 c. à s. sucre", "1 c. à soupe", listOf("Épices"), true)
+                ),
+                steps = listOf(
+                    listOf("1 · 5 min", "Puits de farine", "Mélanger farine et sucre, incorporer les œufs au fouet depuis le centre."),
+                    listOf("2 · 5 min", "Délayer au lait", "Verser le lait en filet pour obtenir une pâte fluide, puis ajouter le beurre fondu."),
+                    listOf("3 · 15 min", "Repos conseillé", "Laisser reposer la pâte 15 min à température ambiante (optionnel si pressé)."),
+                    listOf("4 · 15 min", "Cuisson poêle chaude", "Cuire 1 min par face dans une poêle bien chaude légèrement beurrée.")
+                )
+            )
+            else -> {
+                val dishName = rawQuery
+                    .replace(Regex("""(?i)\b(?:recette|de|du|des|la|le|l'|comment|cuisiner|préparer|preparer|faire)\b"""), " ")
+                    .replace(Regex("""\s+"""), " ")
+                    .trim(' ', '?', '!', '.')
+                    .replaceFirstChar { it.titlecase(Locale.FRANCE) }
+                    .ifBlank { "Plat maison express" }
+                RecipeSpec(
+                    title = "Recette · $dishName",
+                    originBadge = "CUISINE MAISON · ÉQUILIBRÉ",
+                    totalTimeLabel = "30 min",
+                    cookMinutes = 20,
+                    servingsLabel = "4 pers. · Facile",
+                    ingredients = listOf(
+                        FilteredListItem("ing_1", "Ingrédient principal ($dishName)", "Frais et de saison", "500 g", listOf("Base"), true),
+                        FilteredListItem("ing_2", "Oignon, ail & herbes fraîches", "Pour la base aromatique", "1 lot", listOf("Frais"), true),
+                        FilteredListItem("ing_3", "Huile d'olive vierge", "Première pression à froid", "2 c. à soupe", listOf("Base"), true),
+                        FilteredListItem("ing_4", "Sel, poivre & épices douces", "Ajuster en fin de cuisson", "Au goût", listOf("Épices"), true)
+                    ),
+                    steps = listOf(
+                        listOf("1 · 8 min", "Mise en place", "Laver, découper les ingrédients et ciseler la garniture aromatique."),
+                        listOf("2 · 5 min", "Saisir la base", "Faire revenir l'oignon et l'ail à feu moyen dans l'huile d'olive."),
+                        listOf("3 · 15 min", "Cuisson douce", "Ajouter les ingrédients principaux et laisser mijoter à couvert."),
+                        listOf("4 · 2 min", "Dressage", "Rectifier l'assaisonnement, ajouter les herbes fraîches et servir chaud.")
+                    )
+                )
+            }
+        }
+
+        return EphemeralCard(
+            cardId = cardId,
+            title = recipe.title,
+            subtitle = "${recipe.originBadge} · ${recipe.servingsLabel}",
+            sourceLabel = "Qelya Cuisine",
+            tone = SemanticTone.FINANCE,
+            nodes = listOf(
+                PrimitiveNode.HeaderStat(
+                    "stat_recipe",
+                    HeaderStatData(
+                        title = "TEMPS TOTAL",
+                        value = recipe.totalTimeLabel,
+                        unit = recipe.servingsLabel,
+                        deltaBadge = "Cuisson ${recipe.cookMinutes} min",
+                        tone = SemanticTone.FINANCE
+                    )
+                ),
+                PrimitiveNode.FilteredList(
+                    "ing_recipe",
+                    FilteredListData(
+                        heading = "INGRÉDIENTS (${recipe.ingredients.size})",
+                        filterTags = listOf("Base", "Frais", "Épices"),
+                        items = recipe.ingredients
+                    )
+                ),
+                PrimitiveNode.DataTable(
+                    "steps_recipe",
+                    DataTableData(
+                        caption = "Étapes de préparation",
+                        columns = listOf("Durée", "Étape", "Action"),
+                        rows = recipe.steps,
+                        highlightRow = 0
+                    )
+                ),
+                PrimitiveNode.ActionChipRow(
+                    "recipe_chips",
+                    listOf(
+                        ActionChipItem(
+                            "rcp_timer",
+                            "Minuteur ${recipe.cookMinutes} min",
+                            "minuteur ${recipe.cookMinutes} min ${recipe.title.substringBefore(' ')}",
+                            SemanticTone.ACTION
+                        ),
+                        ActionChipItem(
+                            "rcp_note",
+                            "Liste de courses",
+                            "note : Courses ${recipe.title}",
+                            SemanticTone.FINANCE
+                        )
+                    )
+                )
+            ),
+            latencyMs = 14,
+            suggestedVoiceMutations = listOf(
+                "Minuteur ${recipe.cookMinutes} minutes",
+                "Note : courses ${recipe.title}"
+            )
+        )
+    }
 
     private fun buildCalculatorCard(
         cardId: Long,

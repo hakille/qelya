@@ -1,6 +1,7 @@
 # =============================================================================
-# Qelya v0.5.0 — Production-Parity Local Stack
+# Qelya v0.7.0 — Production-Parity Local Stack
 # PostgreSQL 16 (auto-migrated) + Redis 7 + Dual-Stack Qelya Edge Gateway
+# Optional real LLM activation: export GEMINI_API_KEY=... or OPENAI_API_KEY=...
 # Usage: docker compose -f infra/docker-compose.yml up --build
 # =============================================================================
 
@@ -70,7 +71,7 @@ services:
     build:
       context: ..
       dockerfile: infra/Dockerfile
-    image: ghcr.io/hakille/qelya-gateway:0.5.0
+    image: ghcr.io/hakille/qelya-gateway:0.7.0
     container_name: qelya-gateway
     restart: unless-stopped
     read_only: true
@@ -92,13 +93,18 @@ services:
       DATABASE_URL: postgres://${POSTGRES_USER:-qelya}:${POSTGRES_PASSWORD:-qelya_dev_secret_change_me}@postgres:5432/${POSTGRES_DB:-qelya_os}?sslmode=prefer
       REDIS_URL: redis://redis:6379/0
       LIQUID_JWT_SECRET: ${LIQUID_JWT_SECRET:-qelya-local-dev-jwt-secret-min-32-bytes-change-in-prod}
+      # Optional real LLM generative UI activation (falls back seamlessly to local engine when empty)
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENAI_BASE_URL: ${OPENAI_BASE_URL:-}
+      QELYA_LLM_MODEL: ${QELYA_LLM_MODEL:-}
       RUST_LOG: ${RUST_LOG:-liquid_gateway=info,tower_http=info}
     ports:
       - "${LIQUID_HTTP_PORT:-8080}:8080/tcp"
       - "${LIQUID_QUIC_PORT:-8443}:8443/udp"
     labels:
       org.opencontainers.image.title: "Qelya Edge Gateway"
-      org.opencontainers.image.version: "0.5.0"
+      org.opencontainers.image.version: "0.7.0"
       prometheus.io/scrape: "true"
       prometheus.io/port: "8080"
       prometheus.io/path: "/api/v1/metrics"

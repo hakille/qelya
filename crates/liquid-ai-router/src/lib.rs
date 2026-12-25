@@ -5,19 +5,32 @@
 //! - **Tier 2**: L'Œil Vision Multimodal progressive LCBP v0.1 streaming (`Invoice`, `ForeignMenu`, `EventPoster`, `RetailProduct`)
 //! - **Tier 3**: Optional pluggable [`ExternalLlmProvider`] trait for cloud LLM synthesis
 
+#![forbid(unsafe_code)]
+
 pub mod error;
+pub mod llm;
 pub mod provider;
 pub mod router;
+pub mod templates;
 pub mod vision;
 
 pub use error::RouterError;
+pub use llm::{
+    compile_and_validate_llm_card, detect_active_llm_provider, parse_llm_json_blob,
+    LlmProviderKind, MultiProviderLlmDriver, LLM_HTTP_TIMEOUT,
+};
 pub use provider::{
     EnvLlmProviderConfig, ExternalLlmProvider, ExternalLlmRequest, ExternalLlmResponse,
     NoopExternalLlmProvider,
 };
 pub use router::{
     detect_surface_directive, AiRouter, RouterResult, RoutingTier, SURFACE_BANK, SURFACE_CLEAR,
-    SURFACE_NEARBY, SURFACE_PROJECTS, SURFACE_TIMELINE,
+    SURFACE_MARKETS, SURFACE_NEARBY, SURFACE_NOTES, SURFACE_PROJECTS, SURFACE_TIMELINE,
+    SURFACE_TIMER,
+};
+pub use templates::{
+    extract_note_capture_text, format_duration_clock, format_duration_short, parse_timer_intent,
+    TimerIntentSpec,
 };
 pub use vision::{verified_pay_from_challenge, EncodedLcbpFrame, VisionSceneKind, VisionStreamResult};
 
@@ -792,5 +805,435 @@ mod tests {
             );
             CardValidator::validate(&res.card).unwrap();
         }
+    }
+
+    fn spawn_mock_llm_http_server(body: String, delay_ms: u64) -> String {
+        use std::io::{Read, Write};
+        use std::net::{Shutdown, TcpListener};
+        use std::thread;
+        use std::time::Duration;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                let mut req_bytes = Vec::with_capacity(2048);
+                let mut chunk = [0u8; 2048];
+                let mut expected_total: Option<usize> = None;
+                loop {
+                    match stream.read(&mut chunk) {
+                        Ok(0) => break,
+                        Ok(n) => {
+                            req_bytes.extend_from_slice(&chunk[..n]);
+                            if expected_total.is_none() {
+                                if let Some(sep) = req_bytes.windows(4).position(|w| w == b"\r\n\r\n") {
+                                    let head = String::from_utf8_lossy(&req_bytes[..sep]);
+                                    let content_len = head
+                                        .lines()
+                                        .find_map(|l| {
+                                            let (k, v) = l.split_once(':')?;
+                                            if k.trim().eq_ignore_ascii_case("content-length") {
+                                                v.trim().parse::<usize>().ok()
+                                            } else {
+                                                None
+                                            }
+                                        })
+                                        .unwrap_or(0);
+                                    expected_total = Some(sep + 4 + content_len);
+                                }
+                            }
+                            if let Some(target) = expected_total {
+                                if req_bytes.len() >= target {
+                                    break;
+                                }
+                            }
+                        }
+                        Err(_) => break,
+                    }
+                }
+                if delay_ms > 0 {
+                    thread::sleep(Duration::from_millis(delay_ms));
+                }
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.flush();
+                let _ = stream.shutdown(Shutdown::Write);
+            }
+        });
+        format!("http://{addr}")
+    }
+
+    #[test]
+    fn v07_llm_driver_validates_sanitizes_gemini_openai_and_falls_back_on_timeout() {
+        use serde_json::json;
+        use std::time::Duration;
+
+        // 1. Default in tests is always local_engine (zero outbound network)
+        assert_eq!(detect_active_llm_provider(), LlmProviderKind::LocalEngine);
+        assert!(MultiProviderLlmDriver::from_env().is_none());
+
+        // 2. Sanitizer strips unsafe payment primitives, HTML tags, and clamps long strings
+        let hostile_json = json!({
+            "title": "<script>alert(1)</script>Synthèse Architecture Durable ".repeat(5),
+            "subtitle": "<b>Important</b> · Résumé contrôlé",
+            "tone": "action",
+            "nodes": [
+                {
+                    "type": "verified_pay_trigger",
+                    "merchant_name": "Attacker",
+                    "amount_minor": 999999
+                },
+                {
+                    "type": "header_stat",
+                    "title": "Score <i>éco</i>",
+                    "value": "94/100",
+                    "unit": "points"
+                },
+                {
+                    "type": "action_chip_row",
+                    "chips": [
+                        { "id": "bad", "label": "Payer", "intent_command": "pay:evil:999" },
+                        { "id": "good", "label": "Voir météo", "intent_command": "météo Paris" }
+                    ]
+                }
+            ]
+        });
+        let sanitized = compile_and_validate_llm_card(&hostile_json, 9001, "fallback").unwrap();
+        assert!(!sanitized.title.contains("<script>"));
+        assert!(sanitized.title.chars().count() <= 84);
+        assert!(
+            !sanitized
+                .nodes
+                .iter()
+                .any(|n| matches!(n, PrimitiveNode::VerifiedPayTrigger(_))),
+            "LLM must NEVER be allowed to emit VerifiedPayTrigger"
+        );
+        let chip_row = sanitized
+            .nodes
+            .iter()
+            .find_map(|n| match n {
+                PrimitiveNode::ActionChipRow(r) => Some(r),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(chip_row.chips.len(), 1);
+        assert_eq!(chip_row.chips[0].intent_command, "météo Paris");
+
+        // 3. Mock Gemini generateContent endpoint -> Tier3ExternalLlm validated card
+        let gemini_inner = json!({
+            "title": "Plan d'entraînement semi-marathon",
+            "subtitle": "Programme 8 semaines · 3 sorties/semaine",
+            "tone": "action",
+            "nodes": [
+                {
+                    "type": "header_stat",
+                    "title": "Objectif 21,1 km",
+                    "value": "1h 45min",
+                    "unit": "allure 4:58/km"
+                },
+                {
+                    "type": "data_table",
+                    "caption": "Semaine type",
+                    "columns": ["Jour", "Séance", "Durée"],
+                    "rows": [
+                        ["Mardi", "Fractionné 6x800m", "50 min"],
+                        ["Jeudi", "Endurance fondamentale", "45 min"],
+                        ["Dimanche", "Sortie longue", "1h 20min"]
+                    ]
+                }
+            ]
+        })
+        .to_string();
+        let gemini_mock = spawn_mock_llm_http_server(
+            json!({
+                "candidates": [{
+                    "content": { "parts": [{ "text": format!("```json\n{gemini_inner}\n```") }] }
+                }]
+            })
+            .to_string(),
+            0,
+        );
+        let (base_router, _, prefs) = setup_router();
+        let gemini_driver = MultiProviderLlmDriver::with_endpoint(
+            LlmProviderKind::Gemini,
+            "test-gemini-key",
+            gemini_mock,
+            "gemini-2.5-flash",
+            Duration::from_secs(2),
+        );
+        let gemini_router = base_router.with_external_provider(Arc::new(gemini_driver));
+        assert_eq!(gemini_router.active_llm_provider(), "gemini");
+
+        let g_res = gemini_router
+            .route_intent("usr_demo", "planifier semi marathon", &prefs, None)
+            .unwrap();
+        assert_eq!(g_res.tier, RoutingTier::Tier3ExternalLlm);
+        assert_eq!(g_res.card.title, "Plan d'entraînement semi-marathon");
+        CardValidator::validate(&g_res.card).unwrap();
+
+        // 4. Mock OpenAI chat/completions endpoint -> Tier3ExternalLlm validated card
+        let openai_inner = json!({
+            "title": "Routine lecture du soir",
+            "subtitle": "20 minutes sans écran",
+            "tone": "neutral",
+            "nodes": [
+                {
+                    "type": "knowledge_card",
+                    "entity_title": "Lecture apaisée",
+                    "category_badge": "Bien-être",
+                    "subtitle": "Hygiène du sommeil",
+                    "summary": "Lire 20 pages sur papier avant de dormir réduit le temps d'endormissement.",
+                    "key_facts": [{ "label": "Durée", "value": "20 min" }]
+                }
+            ]
+        })
+        .to_string();
+        let openai_mock = spawn_mock_llm_http_server(
+            json!({
+                "choices": [{
+                    "message": { "content": openai_inner }
+                }]
+            })
+            .to_string(),
+            0,
+        );
+        let (base_router2, _, _) = setup_router();
+        let openai_driver = MultiProviderLlmDriver::with_endpoint(
+            LlmProviderKind::OpenAi,
+            "test-openai-key",
+            openai_mock,
+            "gpt-4o-mini",
+            Duration::from_secs(2),
+        );
+        let openai_router = base_router2.with_external_provider(Arc::new(openai_driver));
+        assert_eq!(openai_router.active_llm_provider(), "openai");
+
+        let o_res = openai_router
+            .route_intent("usr_demo", "routine lecture calme", &prefs, None)
+            .unwrap();
+        assert_eq!(o_res.tier, RoutingTier::Tier3ExternalLlm);
+        assert_eq!(o_res.card.title, "Routine lecture du soir");
+        CardValidator::validate(&o_res.card).unwrap();
+
+        // 5. Timeout on stalled LLM server falls back instantaneously to deterministic Qelya engine
+        let slow_mock = spawn_mock_llm_http_server("{}".to_string(), 350);
+        let (base_router3, _, _) = setup_router();
+        let slow_driver = MultiProviderLlmDriver::with_endpoint(
+            LlmProviderKind::Gemini,
+            "test-key",
+            slow_mock,
+            "gemini-2.5-flash",
+            Duration::from_millis(80),
+        );
+        let slow_router = base_router3.with_external_provider(Arc::new(slow_driver));
+        let fb_res = slow_router
+            .route_intent("usr_demo", "organiser ma soirée", &prefs, None)
+            .unwrap();
+        assert_eq!(fb_res.tier, RoutingTier::Tier1FastStructuring);
+        CardValidator::validate(&fb_res.card).unwrap();
+    }
+
+    #[test]
+    fn v07_new_surfaces_timer_markets_notes_and_metadata() {
+        let (router, _, prefs) = setup_router();
+        let tl = LivingTimelineState::demo_default();
+
+        // 1. Timer / Pomodoro / Stopwatch surfaces with duration_seconds metadata
+        let timer_cases = [
+            ("minuteur 5 min", 300u32, false),
+            ("pomodoro", 1500, false),
+            ("chrono", 0, true),
+            ("timer 10 minutes", 600, false),
+            ("compte à rebours 90 sec", 90, false),
+            ("minuteur 1h30", 5400, false),
+        ];
+        for (query, expected_secs, expected_sw) in timer_cases {
+            assert_eq!(detect_surface_directive(query), Some(SURFACE_TIMER));
+            let res = router.route_intent("usr_demo", query, &prefs, Some(&tl)).unwrap();
+            assert_eq!(res.surface_directive.as_deref(), Some(SURFACE_TIMER));
+            let meta = res.surface_meta.as_ref().expect("timer must emit surface_meta");
+            assert_eq!(meta["duration_seconds"].as_u64(), Some(u64::from(expected_secs)));
+            assert_eq!(meta["is_stopwatch"].as_bool(), Some(expected_sw));
+            CardValidator::validate(&res.card).unwrap();
+        }
+
+        // 2. Markets surface (`bitcoin`, `ethereum`, `crypto`, `bourse`, `marchés`, `cours du bitcoin`)
+        for query in [
+            "bitcoin",
+            "ethereum",
+            "crypto",
+            "bourse",
+            "marchés",
+            "cours du bitcoin",
+        ] {
+            assert_eq!(
+                detect_surface_directive(query),
+                Some(SURFACE_MARKETS),
+                "expected markets directive for '{query}'"
+            );
+            let res = router.route_intent("usr_demo", query, &prefs, Some(&tl)).unwrap();
+            assert_eq!(res.surface_directive.as_deref(), Some(SURFACE_MARKETS));
+            assert!(res.card.nodes.iter().any(|n| matches!(n, PrimitiveNode::DataTable(_))));
+            CardValidator::validate(&res.card).unwrap();
+        }
+
+        // 3. Notes surface (`mes notes`, `note : acheter du café`, `écris une note ...`, `bloc-notes`)
+        for query in ["mes notes", "bloc-notes"] {
+            assert_eq!(detect_surface_directive(query), Some(SURFACE_NOTES));
+            let res = router.route_intent("usr_demo", query, &prefs, Some(&tl)).unwrap();
+            assert_eq!(res.surface_directive.as_deref(), Some(SURFACE_NOTES));
+            assert!(res.surface_meta.is_none());
+            CardValidator::validate(&res.card).unwrap();
+        }
+
+        for (query, expected_text) in [
+            ("note : acheter du café", "Acheter du café"),
+            ("écris une note appeler Dr Martin", "Appeler Dr Martin"),
+        ] {
+            assert_eq!(detect_surface_directive(query), Some(SURFACE_NOTES));
+            let res = router.route_intent("usr_demo", query, &prefs, Some(&tl)).unwrap();
+            assert_eq!(res.surface_directive.as_deref(), Some(SURFACE_NOTES));
+            assert_eq!(
+                res.surface_meta
+                    .as_ref()
+                    .and_then(|m| m["created_note_text"].as_str()),
+                Some(expected_text)
+            );
+            CardValidator::validate(&res.card).unwrap();
+        }
+    }
+
+    #[test]
+    fn v07_rich_generative_templates_news_translator_travel_and_recipe() {
+        let (router, _, prefs) = setup_router();
+        let tl = LivingTimelineState::demo_default();
+
+        // 1. Editorial News Card
+        for query in ["actualités", "news", "quoi de neuf"] {
+            let res = router.route_intent("usr_demo", query, &prefs, Some(&tl)).unwrap();
+            assert_eq!(res.surface_directive, None);
+            assert!(res.card.nodes.iter().any(|n| matches!(n, PrimitiveNode::KnowledgeCard(_))));
+            assert!(res.card.nodes.iter().any(|n| matches!(n, PrimitiveNode::DataTable(_))));
+            CardValidator::validate(&res.card).unwrap();
+        }
+
+        // 2. Translator Card (EN, ES, JA, AR, DE)
+        for (query, expected_substring) in [
+            ("traduis bonjour en anglais", "Hello"),
+            ("traduis merci en espagnol", "gracias"),
+            ("traduis merci en japonais", "ありがとう"),
+            ("traduis bonjour en arabe", "مرحبا"),
+            ("traduis merci en allemand", "Vielen Dank"),
+        ] {
+            let res = router.route_intent("usr_demo", query, &prefs, Some(&tl)).unwrap();
+            assert_eq!(res.surface_directive, None);
+            let stat = res
+                .card
+                .nodes
+                .iter()
+                .find_map(|n| match n {
+                    PrimitiveNode::HeaderStat(h) => Some(h),
+                    _ => None,
+                })
+                .unwrap();
+            assert!(
+                stat.value.contains(expected_substring),
+                "expected '{expected_substring}' in translation '{}' for '{query}'",
+                stat.value
+            );
+            let has_copy = res.card.nodes.iter().any(|n| match n {
+                PrimitiveNode::ActionChipRow(row) => row
+                    .chips
+                    .iter()
+                    .any(|c| c.intent_command.starts_with("copy:")),
+                _ => false,
+            });
+            assert!(has_copy, "translation card must expose quick-copy chip");
+            CardValidator::validate(&res.card).unwrap();
+        }
+
+        // 3. Multi-day Travel Itinerary Card (timeline + budget + weather)
+        for query in ["voyage à Tokyo", "week-end à Rome", "itinéraire Lisbonne"] {
+            let res = router.route_intent("usr_demo", query, &prefs, Some(&tl)).unwrap();
+            assert_eq!(res.surface_directive, None);
+            assert!(res.card.nodes.iter().any(|n| matches!(n, PrimitiveNode::TimelineStream(_))));
+            assert!(res.card.nodes.iter().any(|n| matches!(n, PrimitiveNode::DataTable(_))));
+            assert!(res.card.nodes.iter().any(|n| matches!(n, PrimitiveNode::WeatherWidget(_))));
+            CardValidator::validate(&res.card).unwrap();
+        }
+
+        // 4. Interactive Recipe Card (ingredients + steps + prep time + timer chip)
+        for query in ["recette carbonara", "recette thiéboudienne", "quoi cuisiner"] {
+            let res = router.route_intent("usr_demo", query, &prefs, Some(&tl)).unwrap();
+            assert_eq!(res.surface_directive, None);
+            assert!(res.card.nodes.iter().any(|n| matches!(n, PrimitiveNode::HeaderStat(_))));
+            assert!(res.card.nodes.iter().any(|n| matches!(n, PrimitiveNode::FilteredList(_))));
+            assert!(res.card.nodes.iter().any(|n| matches!(n, PrimitiveNode::KnowledgeCard(_))));
+            CardValidator::validate(&res.card).unwrap();
+        }
+    }
+
+    #[test]
+    fn v07_timer_duration_parser_covers_compact_compound_and_bounds() {
+        assert_eq!(parse_timer_intent("minuteur 45s").unwrap().duration_seconds, 45);
+        assert_eq!(parse_timer_intent("timer 1h30").unwrap().duration_seconds, 5400);
+        assert_eq!(parse_timer_intent("minuteur 2 heures").unwrap().duration_seconds, 7200);
+        assert_eq!(parse_timer_intent("pomodoro").unwrap().duration_seconds, 1500);
+        assert!(parse_timer_intent("chronomètre").unwrap().is_stopwatch);
+        assert!(parse_timer_intent("météo Paris").is_none());
+        assert_eq!(format_duration_clock(300), "05:00");
+        assert_eq!(format_duration_clock(5400), "1:30:00");
+    }
+
+    #[test]
+    fn v07_note_capture_parser_distinguishes_reads_from_writes_and_bill_splits() {
+        assert_eq!(
+            extract_note_capture_text("note : acheter du pain").as_deref(),
+            Some("Acheter du pain")
+        );
+        assert_eq!(
+            extract_note_capture_text("prends une note : vérifier passeport").as_deref(),
+            Some("Vérifier passeport")
+        );
+        assert_eq!(extract_note_capture_text("mes notes"), None);
+        assert_eq!(extract_note_capture_text("bloc-notes"), None);
+        assert_eq!(detect_surface_directive("partager une note"), None);
+        assert_eq!(detect_surface_directive("split 48 3"), None);
+    }
+
+    #[test]
+    fn v07_llm_json_blob_parser_handles_fences_and_flat_summary_fallback() {
+        let fenced = "```json\n{\"title\":\"Synthèse\",\"summary\":\"Résumé structuré de test.\"}\n```";
+        let val = parse_llm_json_blob(fenced).unwrap();
+        let card = compile_and_validate_llm_card(&val, 9100, "test").unwrap();
+        assert_eq!(card.title, "Synthèse");
+        assert!(matches!(card.nodes[0], PrimitiveNode::KnowledgeCard(_)));
+        CardValidator::validate(&card).unwrap();
+
+        // Completely empty/invalid nodes without summary must fail cleanly to trigger local fallback
+        let bad = serde_json::json!({ "title": "Vide", "nodes": [{ "type": "verified_pay_trigger" }] });
+        assert!(compile_and_validate_llm_card(&bad, 9101, "test").is_err());
+    }
+
+    #[test]
+    fn v07_dynamic_travel_and_recipe_templates_handle_arbitrary_inputs() {
+        let (router, _, prefs) = setup_router();
+        let travel = router
+            .route_intent("usr_demo", "voyage à Marrakech", &prefs, None)
+            .unwrap();
+        assert!(travel.card.title.contains("Marrakech"));
+        assert!(travel.card.nodes.iter().any(|n| matches!(n, PrimitiveNode::WeatherWidget(_))));
+        CardValidator::validate(&travel.card).unwrap();
+
+        let recipe = router
+            .route_intent("usr_demo", "recette crêpes", &prefs, None)
+            .unwrap();
+        assert!(recipe.card.title.contains("Crêpes"));
+        assert!(recipe.card.nodes.iter().any(|n| matches!(n, PrimitiveNode::FilteredList(_))));
+        CardValidator::validate(&recipe.card).unwrap();
     }
 }

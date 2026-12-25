@@ -458,24 +458,49 @@ fun MaterializedGeneratedSurface(
                 }
             }
 
-            // Smooth VisionOS-style bottom edge fade gradient
-            if (bodyScroll.canScrollForward) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .fillMaxWidth()
-                        .height(38.dp)
-                        .background(
-                            androidx.compose.ui.graphics.Brush.verticalGradient(
-                                colors = listOf(
-                                    androidx.compose.ui.graphics.Color.Transparent,
-                                    LiquidTokens.Colors.CardSurface.copy(alpha = 0.90f),
-                                    LiquidTokens.Colors.CardSurface
-                                )
+            // Smooth VisionOS-style top & bottom edge fade gradients
+            val topFadeAlpha by animateFloatAsState(
+                targetValue = if (bodyScroll.canScrollBackward) 1f else 0f,
+                label = "generatedSurfaceTopFade"
+            )
+            val bottomFadeAlpha by animateFloatAsState(
+                targetValue = if (bodyScroll.canScrollForward) 1f else 0f,
+                label = "generatedSurfaceBottomFade"
+            )
+
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .height(24.dp)
+                    .alpha(topFadeAlpha)
+                    .background(
+                        androidx.compose.ui.graphics.Brush.verticalGradient(
+                            colors = listOf(
+                                LiquidTokens.Colors.CardSurface,
+                                LiquidTokens.Colors.CardSurface.copy(alpha = 0.72f),
+                                androidx.compose.ui.graphics.Color.Transparent
                             )
                         )
-                )
-            }
+                    )
+            )
+
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .height(38.dp)
+                    .alpha(bottomFadeAlpha)
+                    .background(
+                        androidx.compose.ui.graphics.Brush.verticalGradient(
+                            colors = listOf(
+                                androidx.compose.ui.graphics.Color.Transparent,
+                                LiquidTokens.Colors.CardSurface.copy(alpha = 0.90f),
+                                LiquidTokens.Colors.CardSurface
+                            )
+                        )
+                    )
+            )
         }
     }
 }

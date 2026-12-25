@@ -1,7 +1,8 @@
 # =============================================================================
-# Qelya v0.5.0 — Kubernetes Production Manifests (Regional Edge Cell)
+# Qelya v0.7.0 — Kubernetes Production Manifests (Regional Edge Cell)
 # Includes: Namespace, ServiceAccount, ConfigMap, Hardened Deployment,
-# HTTP/WS & QUIC/HTTP3 UDP LoadBalancers, PDB, and HPA (3..50 Replicas)
+# Optional Multi-Provider LLM Secrets, HTTP/WS/SSE & QUIC/HTTP3 UDP
+# LoadBalancers, PDB, and HPA (3..50 Replicas)
 # =============================================================================
 apiVersion: v1
 kind: Namespace
@@ -9,7 +10,7 @@ metadata:
   name: qelya
   labels:
     app.kubernetes.io/part-of: qelya
-    app.kubernetes.io/version: "0.5.0"
+    app.kubernetes.io/version: "0.7.0"
     pod-security.kubernetes.io/enforce: restricted
 ---
 apiVersion: v1
@@ -20,7 +21,7 @@ metadata:
   labels:
     app.kubernetes.io/name: qelya-gateway
     app.kubernetes.io/part-of: qelya
-    app.kubernetes.io/version: "0.5.0"
+    app.kubernetes.io/version: "0.7.0"
 automountServiceAccountToken: false
 ---
 apiVersion: v1
@@ -31,7 +32,7 @@ metadata:
   labels:
     app.kubernetes.io/name: qelya-gateway
     app.kubernetes.io/part-of: qelya
-    app.kubernetes.io/version: "0.5.0"
+    app.kubernetes.io/version: "0.7.0"
 data:
   LIQUID_BIND_HOST: "0.0.0.0"
   LIQUID_HTTP_PORT: "8080"
@@ -49,7 +50,7 @@ metadata:
     app.kubernetes.io/name: qelya-gateway
     app.kubernetes.io/component: edge-gateway
     app.kubernetes.io/part-of: qelya
-    app.kubernetes.io/version: "0.5.0"
+    app.kubernetes.io/version: "0.7.0"
 spec:
   replicas: 3
   revisionHistoryLimit: 5
@@ -67,7 +68,7 @@ spec:
         app.kubernetes.io/name: qelya-gateway
         app.kubernetes.io/component: edge-gateway
         app.kubernetes.io/part-of: qelya
-        app.kubernetes.io/version: "0.5.0"
+        app.kubernetes.io/version: "0.7.0"
       annotations:
         prometheus.io/scrape: "true"
         prometheus.io/port: "8080"
@@ -91,7 +92,7 @@ spec:
               app.kubernetes.io/name: qelya-gateway
       containers:
         - name: qelya-gateway
-          image: ghcr.io/hakille/qelya-gateway:0.5.0
+          image: ghcr.io/hakille/qelya-gateway:0.7.0
           imagePullPolicy: IfNotPresent
           ports:
             - name: http-ws
@@ -119,6 +120,30 @@ spec:
                 secretKeyRef:
                   name: qelya-gateway-secrets
                   key: jwt_secret
+            - name: GEMINI_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: qelya-llm-secrets
+                  key: gemini_api_key
+                  optional: true
+            - name: OPENAI_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: qelya-llm-secrets
+                  key: openai_api_key
+                  optional: true
+            - name: OPENAI_BASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: qelya-llm-secrets
+                  key: openai_base_url
+                  optional: true
+            - name: QELYA_LLM_MODEL
+              valueFrom:
+                secretKeyRef:
+                  name: qelya-llm-secrets
+                  key: llm_model
+                  optional: true
           resources:
             requests:
               cpu: "250m"
@@ -170,7 +195,7 @@ metadata:
   labels:
     app.kubernetes.io/name: qelya-gateway
     app.kubernetes.io/part-of: qelya
-    app.kubernetes.io/version: "0.5.0"
+    app.kubernetes.io/version: "0.7.0"
   annotations:
     prometheus.io/scrape: "true"
     prometheus.io/port: "8080"
@@ -198,7 +223,7 @@ metadata:
   labels:
     app.kubernetes.io/name: qelya-gateway
     app.kubernetes.io/part-of: qelya
-    app.kubernetes.io/version: "0.5.0"
+    app.kubernetes.io/version: "0.7.0"
     transport: quic-http3
 spec:
   type: LoadBalancer

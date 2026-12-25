@@ -6,7 +6,12 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -19,6 +24,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -122,6 +128,9 @@ class LiquidMainActivity : FragmentActivity() {
                     "temps" -> store.openSurface(ActiveSurface.Timeline)
                     "projets" -> store.openSurface(ActiveSurface.Projects)
                     "autour" -> store.openSurface(ActiveSurface.Nearby)
+                    "timer", "minuteur" -> store.openSurface(ActiveSurface.Timer())
+                    "markets", "marches" -> store.openSurface(ActiveSurface.Markets)
+                    "notes" -> store.openSurface(ActiveSurface.Notes)
                     "omni" -> store.clearSurface()
                 }
                 initialDeepLinkHost = null
@@ -140,13 +149,13 @@ class LiquidMainActivity : FragmentActivity() {
 }
 
 /**
- * Root Flagship Zero-Chrome Pure Intent Canvas for Qelya v0.6.0 (Android Jetpack Compose).
+ * Root Flagship Zero-Chrome Pure Intent Canvas for Qelya v0.7.0 (Android Jetpack Compose).
  *
  * - Default state (`ActiveSurface.Empty`): serene obsidian Living Void featuring the
  *   procedural [QelyaLivingOrb] and a single understated French whisper line — zero cards,
  *   zero tabs, zero top-right hub icons, zero bottom chips, zero onboarding modals.
- * - Materialized state (`Bank`, `Timeline`, `Projects`, `Nearby`, `Generated`): fluid
- *   spring scale/fade transition directly into the generous center canvas with a subtle
+ * - Materialized state (`Bank`, `Timeline`, `Projects`, `Nearby`, `Timer`, `Markets`, `Notes`, `Generated`):
+ *   fluid spring scale/fade transition directly into the generous center canvas with a subtle
  *   prompt echo pill and whisper-quiet top-right `←` / `✕` dissolution controls.
  * - Floating obsidian glass [OmniInputBar] capsule at bottom with L'Œil camera trigger,
  *   `"Dis Qelya…"` input, and French Voice Mic morphing smoothly into Emerald Send (`↑`).
@@ -187,6 +196,7 @@ fun LiquidSpatialShell(
     val isCalmVoid = activeSurface is ActiveSurface.Empty
     val isListening = uiState.isVoiceListening || uiState.isVoiceHolding
     val surfaceAccent = surfaceAccentFor(activeSurface)
+    val secondaryAuroraAccent = secondaryAuroraAccentFor(activeSurface)
 
     // System back button gracefully steps back through materialized surfaces before exiting
     BackHandler(enabled = !isCalmVoid) {
@@ -226,7 +236,8 @@ fun LiquidSpatialShell(
         // Adaptive Ambient OLED Aurora Background
         AmbientAuroraBackdrop(
             accentColor = surfaceAccent,
-            isCalmVoid = isCalmVoid
+            isCalmVoid = isCalmVoid,
+            secondaryAccentColor = secondaryAuroraAccent
         )
 
         Column(
@@ -364,6 +375,9 @@ fun LiquidSpatialShell(
                             ActiveSurface.Timeline -> "timeline"
                             ActiveSurface.Projects -> "projects"
                             ActiveSurface.Nearby -> "nearby"
+                            is ActiveSurface.Timer -> "timer"
+                            ActiveSurface.Markets -> "markets"
+                            ActiveSurface.Notes -> "notes"
                             is ActiveSurface.Generated -> "generated_${surface.card.cardId}"
                         }
                     },
@@ -385,6 +399,9 @@ fun LiquidSpatialShell(
                         ActiveSurface.Timeline,
                         ActiveSurface.Projects,
                         ActiveSurface.Nearby,
+                        is ActiveSurface.Timer,
+                        ActiveSurface.Markets,
+                        ActiveSurface.Notes,
                         is ActiveSurface.Generated -> {
                             Column(
                                 modifier = Modifier
@@ -452,6 +469,37 @@ fun LiquidSpatialShell(
                                             onLaunchIntent = { intent ->
                                                 scope.launch { store.submitIntent(intent) }
                                             }
+                                        )
+
+                                        is ActiveSurface.Timer -> TimerSurfaceView(
+                                            timer = uiState.timerState,
+                                            hapticsEnabled = uiState.hapticsEnabled,
+                                            onToggleRun = store::startOrPauseTimer,
+                                            onReset = store::resetTimer,
+                                            onAddSeconds = store::addTimerSeconds,
+                                            onSelectPreset = store::selectTimerPreset,
+                                            onStartStopwatch = { store.startStopwatch() }
+                                        )
+
+                                        ActiveSurface.Markets -> MarketsSurfaceView(
+                                            assets = uiState.marketAssets,
+                                            currency = uiState.marketsCurrency,
+                                            isLoading = uiState.isMarketsLoading,
+                                            lastUpdatedLabel = uiState.marketsLastUpdatedLabel,
+                                            hapticsEnabled = uiState.hapticsEnabled,
+                                            onSelectCurrency = store::setMarketsCurrency,
+                                            onRefresh = {
+                                                scope.launch { store.refreshMarkets(forceRefresh = true) }
+                                            }
+                                        )
+
+                                        ActiveSurface.Notes -> NotesSurfaceView(
+                                            notes = uiState.notes,
+                                            hapticsEnabled = uiState.hapticsEnabled,
+                                            onAddNote = store::addNote,
+                                            onToggleDone = store::toggleNoteDone,
+                                            onTogglePin = store::toggleNotePin,
+                                            onDeleteNote = store::deleteNote
                                         )
 
                                         is ActiveSurface.Generated -> MaterializedGeneratedSurface(
@@ -572,7 +620,8 @@ fun LiquidSpatialShell(
 }
 
 /**
- * The Living Void — centered procedural [QelyaLivingOrb] + single understated French whisper line.
+ * The Living Void — centered procedural [QelyaLivingOrb] + single understated French whisper line
+ * (morphing smoothly into a live stage caption while fetching live internet data).
  * Zero cards, zero widgets, zero chips, zero clutter.
  */
 @Composable
@@ -589,40 +638,89 @@ private fun LivingVoidPresence(
         else -> "Parlez ou écrivez pour afficher votre espace"
     }
 
-    Column(
+    val stagePulseTransition = rememberInfiniteTransition(label = "voidStagePulse")
+    val stageDotAlpha by stagePulseTransition.animateFloat(
+        initialValue = 0.35f,
+        targetValue = 1.0f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 820, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "voidStageDotAlpha"
+    )
+
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 32.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center
+            .padding(horizontal = 28.dp),
+        contentAlignment = Alignment.Center
     ) {
-        QelyaLivingOrb(
-            isListening = isListening,
-            isLoading = isLoading,
-            hapticsEnabled = hapticsEnabled,
-            onClick = onOrbClick,
-            size = 232.dp
-        )
+        val responsiveOrbSize = minOf(maxWidth * 0.68f, maxHeight * 0.52f, 232.dp).coerceAtLeast(168.dp)
+        val isCompactHeight = maxHeight < 420.dp
 
-        Spacer(modifier = Modifier.height(28.dp))
-
-        AnimatedContent(
-            targetState = whisperLine,
-            transitionSpec = {
-                fadeIn(tween(260)) togetherWith fadeOut(tween(180))
-            },
-            label = "livingVoidWhisper"
-        ) { text ->
-            Text(
-                text = text,
-                style = LiquidTokens.TypographyTokens.Body.copy(
-                    fontSize = 15.sp,
-                    lineHeight = 22.sp,
-                    fontWeight = FontWeight.Medium
-                ),
-                color = if (isListening || isLoading) LiquidTokens.Colors.OrbCyan else LiquidTokens.Colors.TextWhisper,
-                textAlign = TextAlign.Center
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            QelyaLivingOrb(
+                isListening = isListening,
+                isLoading = isLoading,
+                hapticsEnabled = hapticsEnabled,
+                onClick = onOrbClick,
+                size = responsiveOrbSize
             )
+
+            Spacer(modifier = Modifier.height(if (isCompactHeight) 18.dp else 28.dp))
+
+            AnimatedContent(
+                targetState = Triple(whisperLine, isLoading, isListening),
+                transitionSpec = {
+                    fadeIn(tween(260)) togetherWith fadeOut(tween(180))
+                },
+                label = "livingVoidWhisper"
+            ) { (text, loading, listening) ->
+                if (loading) {
+                    Row(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(Color(0xB811192B))
+                            .border(1.dp, LiquidTokens.Colors.OrbCyan.copy(alpha = 0.36f), CircleShape)
+                            .padding(horizontal = 14.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(LiquidTokens.Colors.OrbCyan.copy(alpha = stageDotAlpha))
+                        )
+                        Text(
+                            text = text,
+                            style = LiquidTokens.TypographyTokens.Body.copy(
+                                fontSize = 14.sp,
+                                lineHeight = 20.sp,
+                                fontWeight = FontWeight.Medium
+                            ),
+                            color = LiquidTokens.Colors.OrbCyan,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                } else {
+                    Text(
+                        text = text,
+                        style = LiquidTokens.TypographyTokens.Body.copy(
+                            fontSize = 15.sp,
+                            lineHeight = 22.sp,
+                            fontWeight = FontWeight.Medium
+                        ),
+                        color = if (listening) LiquidTokens.Colors.OrbCyan else LiquidTokens.Colors.TextWhisper,
+                        textAlign = TextAlign.Center
+                    )
+                }
+            }
         }
     }
 }
@@ -691,7 +789,17 @@ private fun surfaceAccentFor(surface: ActiveSurface): Color = when (surface) {
     ActiveSurface.Timeline -> LiquidTokens.Colors.PillarTemps
     ActiveSurface.Projects -> LiquidTokens.Colors.PillarProjets
     ActiveSurface.Nearby -> LiquidTokens.Colors.PillarAutour
+    is ActiveSurface.Timer -> LiquidTokens.Colors.PillarTemps
+    ActiveSurface.Markets -> LiquidTokens.Colors.PillarArgent
+    ActiveSurface.Notes -> LiquidTokens.Colors.PillarProjets
     is ActiveSurface.Generated -> generatedAccentFor(surface.card)
+}
+
+private fun secondaryAuroraAccentFor(surface: ActiveSurface): Color = when (surface) {
+    ActiveSurface.Markets -> LiquidTokens.Colors.MarketGold
+    ActiveSurface.Notes -> LiquidTokens.Colors.NotesIndigo
+    is ActiveSurface.Timer -> LiquidTokens.Colors.AccentFinance
+    else -> LiquidTokens.Colors.OrbSapphire
 }
 
 private fun generatedAccentFor(card: EphemeralCard): Color {

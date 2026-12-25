@@ -1360,6 +1360,10 @@ fun AutourMasterCard(
 private fun MasterCardContainer(content: @Composable () -> Unit) {
     val shape = RoundedCornerShape(LiquidTokens.Layout.CardCornerRadius)
     val scrollState = rememberScrollState()
+    val topFadeAlpha by animateFloatAsState(
+        targetValue = if (scrollState.canScrollBackward) 1f else 0f,
+        label = "masterCardTopFade"
+    )
     val bottomFadeAlpha by animateFloatAsState(
         targetValue = if (scrollState.canScrollForward) 1f else 0f,
         label = "masterCardBottomFade"
@@ -1387,6 +1391,24 @@ private fun MasterCardContainer(content: @Composable () -> Unit) {
             content()
             Spacer(modifier = Modifier.height(34.dp))
         }
+
+        // Smooth VisionOS-style top edge fade gradient when scrolled down
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .fillMaxWidth()
+                .height(26.dp)
+                .alpha(topFadeAlpha)
+                .background(
+                    Brush.verticalGradient(
+                        colors = listOf(
+                            LiquidTokens.Colors.CardSurface,
+                            LiquidTokens.Colors.CardSurface.copy(alpha = 0.72f),
+                            Color.Transparent
+                        )
+                    )
+                )
+        )
 
         // Smooth VisionOS-style bottom edge fade gradient so rows never clip abruptly
         Box(

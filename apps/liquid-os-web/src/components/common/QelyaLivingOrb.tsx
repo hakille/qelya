@@ -4,22 +4,24 @@ import { tactileFeedback } from '../../lib/haptics';
 interface QelyaLivingOrbProps {
   listening?: boolean;
   busy?: boolean;
+  stageLabel?: string | null;
   voiceInterim?: string;
   onActivateVoice: () => void;
 }
 
 /**
- * Qelya v0.6.0 — Living Presence Orb.
+ * Qelya v0.7.0 — Living Presence Orb.
  * Pure procedural SVG + CSS iridescent liquid glass presence:
  * - Soft breathing atmospheric aura (Sapphire -> Liquid Cyan -> Trust Emerald)
  * - Counter-rotating caustic light filaments
  * - Frosted obsidian-sapphire glass sphere with specular refraction
- * - Reactive pulse ripples while listening or materializing a surface
+ * - Reactive pulse ripples while listening or streaming SSE synthesis stages
  * - Clickable to start/stop French voice dictation directly
  */
 export const QelyaLivingOrb: React.FC<QelyaLivingOrbProps> = ({
   listening = false,
   busy = false,
+  stageLabel = null,
   voiceInterim = '',
   onActivateVoice,
 }) => {
@@ -35,7 +37,7 @@ export const QelyaLivingOrb: React.FC<QelyaLivingOrbProps> = ({
       ? `« ${voiceInterim.trim()} »`
       : 'Je vous écoute…'
     : busy
-      ? 'Création de votre espace…'
+      ? stageLabel?.trim() || 'Analyse de votre intention…'
       : 'Parlez ou écrivez pour afficher ce dont vous avez besoin';
 
   const handlePress = () => {
@@ -282,7 +284,7 @@ export const QelyaLivingOrb: React.FC<QelyaLivingOrbProps> = ({
 
       {/* Single restrained French whisper line */}
       <p
-        className={`qelya-v6-whisper ${listening ? 'qelya-v6-whisper--active' : ''}`}
+        className={`qelya-v6-whisper ${listening || busy ? 'qelya-v6-whisper--active' : ''}`}
         id="qelya-empty-whisper"
         role="status"
         aria-live="polite"

@@ -1,7 +1,7 @@
 import SwiftUI
 import UIKit
 
-/// Zero-Chrome Floating Bottom Input Dock (Qelya v0.6.0).
+/// Zero-Chrome Floating Bottom Input Dock (Qelya v0.7.0).
 /// Strictly minimal — ZERO suggestion chips above the bar:
 /// `[L'Œil]` · `"Dis Qelya…"` · `[Mic / ↑]`
 public struct OmniInputBarView: View {

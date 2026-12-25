@@ -84,6 +84,11 @@ object LiquidTokens {
         val PillarProjets = Color(0xFFA78BFA)  // Violet
         val PillarAutour = Color(0xFFF59E0B)   // Amber
 
+        /** v0.7.0 Living Surface accents (Markets Coral/Gold, Notes Indigo) */
+        val MarketCoral = Color(0xFFFB7185)
+        val MarketGold = Color(0xFFFBBF24)
+        val NotesIndigo = Color(0xFF818CF8)
+
         /** Inset container fill derived from CanvasBackground */
         val SurfaceInset = Color(0xCC0A0F1D)
 

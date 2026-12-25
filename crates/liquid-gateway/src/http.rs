@@ -1,14 +1,20 @@
-//! Axum 0.8 HTTP REST + Binary WebSocket router for `liquid-gateway` v0.5.0.
+//! Axum 0.8 HTTP REST + SSE + Binary WebSocket router for `liquid-gateway` v0.7.0.
 
+use std::convert::Infallible;
+use std::pin::Pin;
 use std::sync::Arc;
+use std::task::{Context, Poll};
 
 use axum::extract::{Path, State};
 use axum::http::header::CONTENT_TYPE;
 use axum::http::HeaderValue;
 use axum::middleware;
+use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{get, patch, post};
 use axum::{Json, Router};
+use futures_util::Stream;
+use tokio::sync::mpsc;
 use tower_http::cors::CorsLayer;
 use tower_http::services::{ServeDir, ServeFile};
 use tower_http::trace::TraceLayer;
@@ -19,20 +25,22 @@ use crate::dto::{
     AuthPasskeyLoginRequest, AuthRegionRequest, AuthRegisterPasskeyRequest,
     AuthRegisterPasskeyResponse, AuthRegisterRequest, AuthRevokeSessionRequest,
     AuthSessionResponse, AuthStatusResponse, AutonomyUpdateRequest, AutonomyUpdateResponse,
-    BootstrapResponse, FxRatesResponse, HealthResponse, HistoryListResponse, IntentRequest,
-    IntentResponse, LedgerJournalResponse, LedgerTransferRequest, LedgerTransferResponse,
-    McpCallRequest, McpCallResponse, McpListResponse, McpRegisterRequest, McpRegisterResponse,
-    McpToggleRequest, McpToggleResponse, MutateRequest, MutateResponse, P2pChallengeRequest,
-    P2pChallengeResponse, PayExecuteRequest, PayExecuteResponse, PermissionResolveRequest,
-    PermissionResolveResponse, PersistCardRequest, PersistedCardResponse,
-    PersistedCardsListResponse, ProactiveActResponse, ProactivePulseIdRequest,
-    ProactivePulseUpdateResponse, ProactiveSnapshotResponse, ProactiveSnoozeRequest,
-    RoutineCreateRequest, RoutineMutationResponse, RoutineRunRequest, RoutineRunResponse,
-    RoutineToggleRequest, RoutinesListResponse, ShareCardRequest, ShareResponse,
-    SharedCardResponse, SingleUseCardRequest, SingleUseCardResponse, SpendingAnalyticsResponse,
-    SubscriptionControlRequest, SubscriptionControlResponse, TimelineActionRequest,
-    TimelineActionResponse, ToggleProjectResponse, UpdatePreferencesRequest,
-    UpdatePreferencesResponse, VisionRequest, VisionResponse,
+    BootstrapResponse, CreateNoteRequest, DeleteNoteResponse, FxRatesResponse, HealthResponse,
+    HistoryListResponse, IntentRequest, IntentResponse, LedgerJournalResponse,
+    LedgerTransferRequest, LedgerTransferResponse, MarketsResponse, McpCallRequest,
+    McpCallResponse, McpListResponse, McpRegisterRequest, McpRegisterResponse, McpToggleRequest,
+    McpToggleResponse, MutateRequest, MutateResponse, NewsResponse, NoteMutationResponse,
+    NotesListResponse, P2pChallengeRequest, P2pChallengeResponse, PayExecuteRequest,
+    PayExecuteResponse, PermissionResolveRequest, PermissionResolveResponse, PersistCardRequest,
+    PersistedCardResponse, PersistedCardsListResponse, ProactiveActResponse,
+    ProactivePulseIdRequest, ProactivePulseUpdateResponse, ProactiveSnapshotResponse,
+    ProactiveSnoozeRequest, RoutineCreateRequest, RoutineMutationResponse, RoutineRunRequest,
+    RoutineRunResponse, RoutineToggleRequest, RoutinesListResponse, ShareCardRequest,
+    ShareResponse, SharedCardResponse, SingleUseCardRequest, SingleUseCardResponse,
+    SpendingAnalyticsResponse, StreamIntentStageEvent, SubscriptionControlRequest,
+    SubscriptionControlResponse, TimelineActionRequest, TimelineActionResponse,
+    ToggleProjectResponse, UpdateNoteRequest, UpdatePreferencesRequest, UpdatePreferencesResponse,
+    VisionRequest, VisionResponse,
 };
 use crate::error::GatewayError;
 use crate::middleware::security_and_rate_limit_middleware;
@@ -52,12 +60,20 @@ pub fn build_http_router(state: Arc<AppState>) -> Router {
         .route("/api/v1/bootstrap", get(bootstrap_handler))
         .route("/api/v1/history", get(history_list_handler))
         .route("/api/v1/preferences", post(update_preferences_handler))
-        // Core AI & Vision Routing
+        // Core AI, SSE Streaming & Vision Routing
         .route("/api/v1/intent", post(intent_handler))
+        .route("/api/v1/stream/intent", post(stream_intent_handler))
         .route("/api/v1/mutate", post(mutate_handler))
         .route("/api/v1/vision", post(vision_handler))
-        // Live FX Rates
+        // Live Data Feeds (FX, Markets, News) & Persistent Smart Notes
         .route("/api/v1/fx/rates", get(fx_rates_handler))
+        .route("/api/v1/markets", get(markets_handler))
+        .route("/api/v1/news", get(news_handler))
+        .route("/api/v1/notes", get(list_notes_handler).post(create_note_handler))
+        .route(
+            "/api/v1/notes/{id}",
+            patch(update_note_handler).delete(delete_note_handler),
+        )
         // Ledger, Signed Transfers, Spending Analytics & Virtual Cards
         .route("/api/v1/pay/execute", post(pay_execute_handler))
         .route("/api/v1/pay/p2p", post(p2p_challenge_handler))
@@ -145,6 +161,25 @@ pub fn build_http_router(state: Arc<AppState>) -> Router {
         .with_state(state)
 }
 
+struct MpscSseStream {
+    rx: mpsc::Receiver<Result<Event, Infallible>>,
+}
+
+impl Stream for MpscSseStream {
+    type Item = Result<Event, Infallible>;
+
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        self.rx.poll_recv(cx)
+    }
+}
+
+fn sse_stage_event(stage: &StreamIntentStageEvent) -> Event {
+    let json = serde_json::to_string(stage).unwrap_or_else(|_| {
+        r#"{"stage":"error","label":"Erreur de sérialisation","progress_pct":100}"#.to_string()
+    });
+    Event::default().event(stage.stage.clone()).data(json)
+}
+
 async fn health_handler(
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<HealthResponse>, GatewayError> {
@@ -176,6 +211,95 @@ async fn intent_handler(
     Ok(Json(resp))
 }
 
+async fn stream_intent_handler(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<IntentRequest>,
+) -> Result<Sse<impl Stream<Item = Result<Event, Infallible>>>, GatewayError> {
+    let input = req.input.trim().to_string();
+    if input.is_empty() {
+        return Err(GatewayError::BadRequest(
+            "intent input must not be empty".to_string(),
+        ));
+    }
+    let _ = req.active_card_id;
+
+    let (tx, rx) = mpsc::channel::<Result<Event, Infallible>>(8);
+    tokio::spawn(async move {
+        let stage1 = StreamIntentStageEvent {
+            stage: "understanding".to_string(),
+            label: "Analyse de votre intention…".to_string(),
+            progress_pct: 20,
+            response: None,
+            error: None,
+        };
+        if tx.send(Ok(sse_stage_event(&stage1))).await.is_err() {
+            return;
+        }
+
+        let stage2 = StreamIntentStageEvent {
+            stage: "live_data".to_string(),
+            label: "Données en direct…".to_string(),
+            progress_pct: 55,
+            response: None,
+            error: None,
+        };
+        if tx.send(Ok(sse_stage_event(&stage2))).await.is_err() {
+            return;
+        }
+
+        let state_clone = Arc::clone(&state);
+        let input_clone = input.clone();
+        let routed = tokio::task::spawn_blocking(move || state_clone.execute_intent(&input_clone))
+            .await;
+
+        let stage3 = StreamIntentStageEvent {
+            stage: "composing".to_string(),
+            label: "Composition de l'interface…".to_string(),
+            progress_pct: 85,
+            response: None,
+            error: None,
+        };
+        if tx.send(Ok(sse_stage_event(&stage3))).await.is_err() {
+            return;
+        }
+
+        match routed {
+            Ok(Ok((_, intent_resp))) => {
+                let stage4 = StreamIntentStageEvent {
+                    stage: "ready".to_string(),
+                    label: "Prêt".to_string(),
+                    progress_pct: 100,
+                    response: Some(intent_resp),
+                    error: None,
+                };
+                let _ = tx.send(Ok(sse_stage_event(&stage4))).await;
+            }
+            Ok(Err(err)) => {
+                let stage_err = StreamIntentStageEvent {
+                    stage: "error".to_string(),
+                    label: "Erreur".to_string(),
+                    progress_pct: 100,
+                    response: None,
+                    error: Some(err.to_string()),
+                };
+                let _ = tx.send(Ok(sse_stage_event(&stage_err))).await;
+            }
+            Err(join_err) => {
+                let stage_err = StreamIntentStageEvent {
+                    stage: "error".to_string(),
+                    label: "Erreur".to_string(),
+                    progress_pct: 100,
+                    response: None,
+                    error: Some(format!("intent worker error: {join_err}")),
+                };
+                let _ = tx.send(Ok(sse_stage_event(&stage_err))).await;
+            }
+        }
+    });
+
+    Ok(Sse::new(MpscSseStream { rx }).keep_alive(KeepAlive::default()))
+}
+
 async fn mutate_handler(
     State(state): State<Arc<AppState>>,
     Json(req): Json<MutateRequest>,
@@ -194,6 +318,40 @@ async fn vision_handler(
 
 async fn fx_rates_handler(State(state): State<Arc<AppState>>) -> Json<FxRatesResponse> {
     Json(state.fx_rates())
+}
+
+async fn markets_handler(State(state): State<Arc<AppState>>) -> Json<MarketsResponse> {
+    Json(state.markets())
+}
+
+async fn news_handler(State(state): State<Arc<AppState>>) -> Json<NewsResponse> {
+    Json(state.news())
+}
+
+async fn list_notes_handler(State(state): State<Arc<AppState>>) -> Json<NotesListResponse> {
+    Json(state.list_notes())
+}
+
+async fn create_note_handler(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<CreateNoteRequest>,
+) -> Result<Json<NoteMutationResponse>, GatewayError> {
+    Ok(Json(state.create_note(req)?))
+}
+
+async fn update_note_handler(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Json(req): Json<UpdateNoteRequest>,
+) -> Result<Json<NoteMutationResponse>, GatewayError> {
+    Ok(Json(state.update_note(&id, req)?))
+}
+
+async fn delete_note_handler(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Result<Json<DeleteNoteResponse>, GatewayError> {
+    Ok(Json(state.delete_note(&id)?))
 }
 
 async fn pay_execute_handler(

@@ -1,6 +1,6 @@
 import SwiftUI
 
-// MARK: - Full-Canvas Materialized Generative Surface (v0.6.0 Zero-Chrome)
+// MARK: - Full-Canvas Materialized Generative Surface (v0.7.0 Zero-Chrome)
 
 /// Renders a materialized `.generated(EphemeralCard)` surface directly on the Qelya spatial canvas.
 /// Zero dimming modal scrim, zero redundant close chrome (handled by the whisper-quiet top bar),

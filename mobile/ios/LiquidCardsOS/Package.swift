@@ -1,5 +1,5 @@
 // swift-tools-version: 5.9
-// The swift-tools-version declares the minimum version of Swift required to build Qelya (LiquidCardsOS v0.6.0).
+// The swift-tools-version declares the minimum version of Swift required to build Qelya (LiquidCardsOS v0.7.0).
 
 import PackageDescription
 

@@ -7,7 +7,7 @@ use liquid_core::UserPreferences;
 use liquid_ledger::{
     JournalEntry, SingleUseVirtualCard, SubscriptionRecord, TrialBalanceReport, VirtualCardStatus,
 };
-use liquid_mcp::McpServerInfo;
+use liquid_mcp::{MarketAsset, McpServerInfo, NewsItem};
 use liquid_primitives::{CardPatch, CardSchema, ProjectMicroAction, TimelineEvent};
 use liquid_proactive::{
     AuditLogEntry, AutonomyPolicy, EvaluationOutcome, PermissionDecision, PermissionRequest,
@@ -17,6 +17,7 @@ use liquid_wasm_sandbox::PluginExecutionResult;
 use serde::{Deserialize, Serialize};
 
 use crate::error::GatewayError;
+use crate::storage::NoteRecord;
 
 // ============================================================================
 // Master Deck DTOs
@@ -263,6 +264,7 @@ pub struct HealthResponse {
     pub service: String,
     pub protocol: String,
     pub version: String,
+    pub llm_provider: String,
     pub http_port: u16,
     pub quic_port: u16,
     pub ledger_balanced: bool,
@@ -311,6 +313,8 @@ pub struct IntentResponse {
     pub wasm_telemetry: Option<WasmTelemetryDto>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub surface_directive: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub surface_meta: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -949,6 +953,97 @@ pub struct FxRatesResponse {
 }
 
 // ============================================================================
+// Qelya v0.7.0 Living Intelligence APIs: Markets, News, Notes CRUD & SSE Stream
+// ============================================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MarketsResponse {
+    pub source: String,
+    pub live: bool,
+    pub updated_at: String,
+    pub assets: Vec<MarketAsset>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NewsResponse {
+    pub source: String,
+    pub live: bool,
+    pub updated_at: String,
+    pub items: Vec<NewsItem>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NoteDto {
+    pub id: String,
+    pub text: String,
+    pub done: bool,
+    pub pinned: bool,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+impl From<NoteRecord> for NoteDto {
+    fn from(rec: NoteRecord) -> Self {
+        Self {
+            id: rec.id,
+            text: rec.text,
+            done: rec.done,
+            pinned: rec.pinned,
+            created_at: rec.created_at.to_rfc3339(),
+            updated_at: rec.updated_at.to_rfc3339(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NotesListResponse {
+    pub notes: Vec<NoteDto>,
+    pub count: usize,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct CreateNoteRequest {
+    pub text: String,
+    #[serde(default)]
+    pub pinned: bool,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct UpdateNoteRequest {
+    #[serde(default)]
+    pub text: Option<String>,
+    #[serde(default)]
+    pub done: Option<bool>,
+    #[serde(default)]
+    pub pinned: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NoteMutationResponse {
+    pub note: NoteDto,
+    pub notes: Vec<NoteDto>,
+    pub count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DeleteNoteResponse {
+    pub deleted_id: String,
+    pub notes: Vec<NoteDto>,
+    pub count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StreamIntentStageEvent {
+    pub stage: String,
+    pub label: String,
+    pub progress_pct: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub response: Option<IntentResponse>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+// ============================================================================
 // WebSocket & QUIC Command Contracts
 // ============================================================================
 
@@ -1278,4 +1373,6 @@ pub struct WsTelemetryEnvelope {
     pub stage_ms: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub surface_directive: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub surface_meta: Option<serde_json::Value>,
 }

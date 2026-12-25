@@ -1,5 +1,6 @@
 package os.liquidcards.design
 
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -18,8 +19,11 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.scale
@@ -43,13 +47,15 @@ import kotlin.math.cos
 import kotlin.math.sin
 
 /**
- * Qelya v0.6.0 Flagship Procedural Living Orb.
+ * Qelya v0.7.0 Flagship Procedural Living Orb.
  *
  * Pure Jetpack Compose [Canvas] luminous presence rendered in the optical center of the
  * Zero-Chrome Living Void (zero external bitmaps):
  * - Multi-layered soft breathing aura halo (Deep Sapphire `#2563EB` -> Liquid Cyan `#38BDF8` -> subtle Emerald `#10B981` caustics)
  * - Counter-rotating fluid interference caustic rings
  * - Luminous obsidian-glass core sphere with orbiting internal caustics & VisionOS specular crescent
+ * - Interactive tactile touch ripple radiating smoothly on tap
+ * - High-precision live loading stage orbit with luminous comet arc when fetching internet data
  * - Gently breathes at rest (`0.96f..1.04f`) and shifts into energetic radial ripples while
  *   voice-listening or materializing an interface
  * - Directly interactive: tapping triggers French voice dictation with subtle haptic feedback
@@ -67,6 +73,19 @@ fun QelyaLivingOrb(
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
     val isEnergetic = isListening || isLoading
+
+    var touchRippleTrigger by remember { mutableIntStateOf(0) }
+    val touchRippleProgress = remember { Animatable(1f) }
+
+    LaunchedEffect(touchRippleTrigger) {
+        if (touchRippleTrigger > 0) {
+            touchRippleProgress.snapTo(0f)
+            touchRippleProgress.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(durationMillis = 620, easing = FastOutSlowInEasing)
+            )
+        }
+    }
 
     val infiniteTransition = rememberInfiniteTransition(label = "qelyaLivingOrb")
 
@@ -114,6 +133,17 @@ fun QelyaLivingOrb(
         label = "orbOrbitFast"
     )
 
+    // Dedicated high-precision live stage orbit comet sweep
+    val stageOrbitAngle by infiniteTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 2100, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "orbStageOrbit"
+    )
+
     // Continuous ripple phase (0f..1f) for energetic concentric waves
     val ripplePhase by infiniteTransition.animateFloat(
         initialValue = 0f,
@@ -130,6 +160,13 @@ fun QelyaLivingOrb(
         targetValue = if (isEnergetic) 1f else 0f,
         animationSpec = tween(durationMillis = 420, easing = FastOutSlowInEasing),
         label = "orbEnergyLevel"
+    )
+
+    // Dedicated smooth factor for live internet/intent loading stage orbit
+    val loadingOrbitLevel by animateFloatAsState(
+        targetValue = if (isLoading) 1f else 0f,
+        animationSpec = tween(durationMillis = 320, easing = FastOutSlowInEasing),
+        label = "orbLoadingOrbitLevel"
     )
 
     val pressScale by animateFloatAsState(
@@ -155,6 +192,7 @@ fun QelyaLivingOrb(
                 interactionSource = interactionSource,
                 indication = null
             ) {
+                touchRippleTrigger += 1
                 if (hapticsEnabled) {
                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                 }
@@ -194,6 +232,42 @@ fun QelyaLivingOrb(
                 center = center
             )
 
+            // 1b. Interactive Touch Ripple Wave (radiates outward cleanly on tap)
+            val tapT = touchRippleProgress.value
+            if (tapT < 0.99f) {
+                val tapFade = (1f - tapT) * (1f - tapT)
+                val primaryRippleRadius = coreRadius * (1.02f + tapT * 0.78f)
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colorStops = arrayOf(
+                            0.72f to Color.Transparent,
+                            0.90f to cyan.copy(alpha = 0.24f * tapFade),
+                            1.0f to Color.Transparent
+                        ),
+                        center = center,
+                        radius = primaryRippleRadius
+                    ),
+                    radius = primaryRippleRadius,
+                    center = center
+                )
+                drawCircle(
+                    color = Color(0xFFF8FAFC).copy(alpha = 0.50f * tapFade),
+                    radius = primaryRippleRadius,
+                    center = center,
+                    style = Stroke(width = (2.2f - tapT * 1.4f).dp.toPx().coerceAtLeast(0.8f))
+                )
+                val echoT = (tapT - 0.14f).coerceAtLeast(0f) / 0.86f
+                if (echoT > 0f && echoT < 1f) {
+                    val echoFade = (1f - echoT) * (1f - echoT)
+                    drawCircle(
+                        color = emerald.copy(alpha = 0.36f * echoFade),
+                        radius = coreRadius * (1.0f + echoT * 0.62f),
+                        center = center,
+                        style = Stroke(width = (1.4f - echoT * 0.7f).dp.toPx().coerceAtLeast(0.7f))
+                    )
+                }
+            }
+
             // 2. Energetic Concentric Radial Ripples (Voice Listening / Live Intent Loading)
             if (energyLevel > 0.02f) {
                 for (ringIndex in 0..2) {
@@ -219,6 +293,72 @@ fun QelyaLivingOrb(
                     radius = coreRadius * 1.38f,
                     center = center,
                     style = Stroke(width = 1.dp.toPx())
+                )
+            }
+
+            // 2b. Live Loading Stage Orbit (Luminous Comet Arc + Telemetry Satellite Nodes)
+            if (loadingOrbitLevel > 0.02f) {
+                val stageOrbitRadius = coreRadius * 1.44f
+                drawCircle(
+                    color = cyan.copy(alpha = 0.18f * loadingOrbitLevel),
+                    radius = stageOrbitRadius,
+                    center = center,
+                    style = Stroke(width = 1.dp.toPx())
+                )
+                rotate(degrees = stageOrbitAngle, pivot = center) {
+                    drawArc(
+                        brush = Brush.sweepGradient(
+                            colorStops = arrayOf(
+                                0.0f to Color.Transparent,
+                                0.62f to Color.Transparent,
+                                0.82f to emerald.copy(alpha = 0.55f * loadingOrbitLevel),
+                                0.94f to cyan.copy(alpha = 0.92f * loadingOrbitLevel),
+                                1.0f to Color(0xFFF8FAFC).copy(alpha = 0.95f * loadingOrbitLevel)
+                            ),
+                            center = center
+                        ),
+                        startAngle = 0f,
+                        sweepAngle = 360f,
+                        useCenter = false,
+                        topLeft = Offset(cx - stageOrbitRadius, cy - stageOrbitRadius),
+                        size = Size(stageOrbitRadius * 2f, stageOrbitRadius * 2f),
+                        style = Stroke(width = 2.6.dp.toPx(), cap = StrokeCap.Round)
+                    )
+                }
+                // Orbiting luminous beacon head + secondary counter-node
+                val headRad = (stageOrbitAngle * PI / 180.0).toFloat()
+                val headPos = Offset(
+                    x = cx + cos(headRad) * stageOrbitRadius,
+                    y = cy + sin(headRad) * stageOrbitRadius
+                )
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            Color(0xFFF8FAFC).copy(alpha = 0.90f * loadingOrbitLevel),
+                            cyan.copy(alpha = 0.45f * loadingOrbitLevel),
+                            Color.Transparent
+                        ),
+                        center = headPos,
+                        radius = 9.dp.toPx()
+                    ),
+                    radius = 9.dp.toPx(),
+                    center = headPos
+                )
+                drawCircle(
+                    color = Color(0xFFF8FAFC).copy(alpha = 0.95f * loadingOrbitLevel),
+                    radius = 2.6.dp.toPx(),
+                    center = headPos
+                )
+
+                val satelliteRad = ((-stageOrbitAngle * 0.7f + 140f) * PI / 180.0).toFloat()
+                val satPos = Offset(
+                    x = cx + cos(satelliteRad) * (coreRadius * 1.28f),
+                    y = cy + sin(satelliteRad) * (coreRadius * 1.28f)
+                )
+                drawCircle(
+                    color = emerald.copy(alpha = 0.78f * loadingOrbitLevel),
+                    radius = 2.2.dp.toPx(),
+                    center = satPos
                 )
             }
 

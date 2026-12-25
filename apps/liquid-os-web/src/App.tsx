@@ -13,27 +13,48 @@ import { VisionViewfinder } from './components/omni/VisionViewfinder';
 import { VirtualCardModal } from './components/omni/VirtualCardModal';
 import { SharedCardPage } from './components/share/SharedCardPage';
 import {
+  TimerSurface,
+  playTimerCrystalChime,
+  type TimerPreset,
+} from './components/surfaces/TimerSurface';
+import { MarketsSurface } from './components/surfaces/MarketsSurface';
+import { NotesSurface } from './components/surfaces/NotesSurface';
+import {
   apiAddProject,
   apiBootstrap,
   apiControlSubscription,
+  apiCreateNote,
   apiCreateP2pChallenge,
   apiCreateSingleUseCard,
+  apiDeleteNote,
   apiExecutePayment,
+  apiGetNews,
+  apiGetNotes,
   apiLedgerTransfer,
   apiMutateCard,
   apiResolvePermission,
-  apiRunIntent,
   apiRunVision,
   apiShareCard,
   apiSpendingAnalytics,
+  apiStreamIntent,
   apiTimelineAction,
   apiToggleProject,
+  apiUpdateNote,
   liquidWs,
 } from './lib/api';
-import { fallbackBootstrap } from './lib/offlineFallback';
+import {
+  extractNoteCaptureText,
+  parseComparisonSplit,
+  parseTimerDeltaSeconds,
+  parseTimerIntent,
+  type SplitSideTarget,
+} from './lib/livingIntelligence';
+import { buildNewsCardFromResponse, fallbackBootstrap } from './lib/offlineFallback';
 import { tactileFeedback } from './lib/haptics';
 import {
+  loadPersistedNotes,
   loadPersistedState,
+  savePersistedNotes,
   savePersistedPatch,
   type PersistedVaultOverrides,
 } from './lib/persistence';
@@ -42,6 +63,7 @@ import {
   type CardSchema,
   type MasterDeckState,
   type NewProjectPayload,
+  type NoteRecord,
   type PaymentReceipt,
   type PermissionDecisionValue,
   type RadarMerchant,
@@ -49,18 +71,25 @@ import {
   type SingleUseVirtualCard,
   type SpendingAnalyticsResponse,
   type TimelineAddEventPayload,
+  type TimerUiState,
   type VaultPayData,
   type VisionSceneId,
 } from './lib/types';
 
 // ============================================================================
-// Active Materialized Surface State Model (v0.6.0 Zero-Chrome Intent Canvas)
+// Active Materialized Surface State Model (v0.7.0 Zero-Chrome Intent Canvas)
 // ============================================================================
 
-type DomainSurfaceKind = 'bank' | 'timeline' | 'projects' | 'nearby';
+type DomainSurfaceKind =
+  | 'bank'
+  | 'timeline'
+  | 'projects'
+  | 'nearby'
+  | 'timer'
+  | 'markets'
+  | 'notes';
 
-type ActiveSurface =
-  | { kind: 'empty' }
+type SingleMaterializedSurface =
   | { kind: DomainSurfaceKind; prompt?: string; key: number }
   | {
       kind: 'generated';
@@ -68,6 +97,17 @@ type ActiveSurface =
       tier: string;
       latencyMs: number;
       streaming?: boolean;
+      prompt?: string;
+      key: number;
+    };
+
+type ActiveSurface =
+  | { kind: 'empty' }
+  | SingleMaterializedSurface
+  | {
+      kind: 'split';
+      left: SingleMaterializedSurface;
+      right: SingleMaterializedSurface;
       prompt?: string;
       key: number;
     };
@@ -137,12 +177,13 @@ function extractVaultOverrides(vault: VaultPayData): PersistedVaultOverrides {
 }
 
 // ============================================================================
-// Natural French & English Intent Router (Pure Intent-First Surface Materializer)
+// Natural French & English Intent Router (v0.7.0 Living Intelligence)
 // ============================================================================
 
 type IntentRoute =
   | { type: 'dissolve' }
-  | { type: 'domain'; surface: DomainSurfaceKind }
+  | { type: 'domain'; surface: DomainSurfaceKind; noteCapture?: string }
+  | { type: 'news' }
   | { type: 'gateway'; query: string };
 
 function normalizeForRouting(input: string): string {
@@ -177,7 +218,12 @@ function classifyIntent(rawInput: string): IntentRoute {
     return { type: 'dissolve' };
   }
 
-  // 2. Explicit Live Generative Guards (Weather, Calculator/FX, Wikipedia, Quiz)
+  // 2. Live Editorial News ("actualités", "news", "quoi de neuf") -> wired to GET /api/v1/news
+  if (/\b(actualites?|news|actu|quoi de neuf|infos? du jour|titres du jour)\b/.test(norm)) {
+    return { type: 'news' };
+  }
+
+  // 3. Explicit Live Generative Guards (Weather, Translator, Travel, Recipe, Calculator/FX, Wikipedia, Quiz)
   //    Evaluated BEFORE domain matching so "quel temps" never collides with "mon temps".
   if (
     norm.includes('meteo') ||
@@ -185,6 +231,14 @@ function classifyIntent(rawInput: string): IntentRoute {
     norm.includes('temps qu') ||
     norm.includes('weather') ||
     norm.includes('prevision')
+  ) {
+    return { type: 'gateway', query: trimmed };
+  }
+
+  if (
+    /\b(traduis|traduire|traduction|translate)\b/.test(norm) ||
+    /\b(voyage|week[- ]?end a|itineraire|sejour a|sejour au|sejour en|trip to)\b/.test(norm) ||
+    /\b(recette|quoi cuisiner|cuisiner|idee repas|carbonara|thieboudienne|crepes)\b/.test(norm)
   ) {
     return { type: 'gateway', query: trimmed };
   }
@@ -216,7 +270,30 @@ function classifyIntent(rawInput: string): IntentRoute {
     return { type: 'gateway', query: trimmed };
   }
 
-  // 3. Explicit transactional actions go to the gateway (P2P pay, split, compare, subscription freeze/stop, parameterized booking)
+  // 4. First-Class v0.7.0 Native Surfaces: Timer, Markets, Smart Notes
+  if (/\b(minuteur|pomodoro|chrono|chronometre|timer|compte a rebours|stopwatch)\b/.test(norm)) {
+    return { type: 'domain', surface: 'timer' };
+  }
+
+  if (
+    /\b(bitcoin|btc|ethereum|eth|solana|sol|crypto|cryptos|marches?|bourse|cours du bitcoin|cours de l'or)\b/.test(
+      norm
+    )
+  ) {
+    return { type: 'domain', surface: 'markets' };
+  }
+
+  const capturedNote = extractNoteCaptureText(trimmed);
+  if (
+    capturedNote ||
+    (/\b(mes notes|bloc[- ]?notes?|mes memos|notes?)\b/.test(norm) &&
+      !norm.includes('note de') &&
+      !norm.includes('note musicale'))
+  ) {
+    return { type: 'domain', surface: 'notes', noteCapture: capturedNote ?? undefined };
+  }
+
+  // 5. Explicit transactional actions go to the gateway (P2P pay, split, compare, subscription freeze/stop, parameterized booking)
   if (
     /^(payer|envoyer|virement|split|partager\s+\d|comparer)\b/.test(norm) ||
     /\b(abo|abonnement)\b.*\b(stop|gel|geler|freeze|plafond|annul|resili)\b/.test(norm) ||
@@ -225,7 +302,7 @@ function classifyIntent(rawInput: string): IntentRoute {
     return { type: 'gateway', query: trimmed };
   }
 
-  // 4. Domain Surface — Banque & Carte Titane (VaultPayCard)
+  // 6. Domain Surface — Banque & Carte Titane (VaultPayCard)
   if (
     /\b(mon compte en banque|voir mon compte en banque|ma banque|banque|mon compte|compte bancaire|solde|mon solde|reste a vivre|argent|mon argent|budget|mon budget|ma carte|carte bancaire|carte titane|cb|abonnements?|mes abonnements|abo|depenses?|mes depenses|bank|my bank|my account|balance|spending|subscriptions?|my card|vault)\b/.test(
       norm
@@ -234,7 +311,7 @@ function classifyIntent(rawInput: string): IntentRoute {
     return { type: 'domain', surface: 'bank' };
   }
 
-  // 5. Domain Surface — Temps & Agenda (LivingTimelineCard)
+  // 7. Domain Surface — Temps & Agenda (LivingTimelineCard)
   if (
     /\b(mon agenda|agenda|calendrier|mon calendrier|planning|mon planning|rendez[- ]vous|rdv|focus|mon temps|emploi du temps|my schedule|schedule|calendar|my calendar|appointments?)\b/.test(
       norm
@@ -243,7 +320,7 @@ function classifyIntent(rawInput: string): IntentRoute {
     return { type: 'domain', surface: 'timeline' };
   }
 
-  // 6. Domain Surface — Projets (ExecutionDeckCard)
+  // 8. Domain Surface — Projets (ExecutionDeckCard)
   if (
     /\b(mes projets|projets?|mes taches|taches?|todo|to[- ]do|objectifs?|mes objectifs|my projects|projects?|my tasks|tasks?|goals?)\b/.test(
       norm
@@ -252,7 +329,7 @@ function classifyIntent(rawInput: string): IntentRoute {
     return { type: 'domain', surface: 'projects' };
   }
 
-  // 7. Domain Surface — Autour de moi (SpatialRadarCard)
+  // 9. Domain Surface — Autour de moi (SpatialRadarCard)
   if (
     /\b(autour de moi|autour|lieux|cafes?|restaurants?|resto|la carte|carte|a proximite|proximite|proche|nearby|around me|places|map)\b/.test(
       norm
@@ -261,7 +338,7 @@ function classifyIntent(rawInput: string): IntentRoute {
     return { type: 'domain', surface: 'nearby' };
   }
 
-  // 8. Everything else routes to the live intent gateway (with offline fallback)
+  // 10. Everything else routes to the SSE streaming intent gateway (with seamless fallback)
   return { type: 'gateway', query: trimmed };
 }
 
@@ -271,6 +348,13 @@ function getSurfaceAuraKey(surface: ActiveSurface): string {
     return `generated-${tone}`;
   }
   return surface.kind;
+}
+
+function surfaceHasWeather(surface: ActiveSurface): boolean {
+  if (surface.kind === 'generated') {
+    return surface.card.nodes.some((n) => 'WeatherWidget' in n);
+  }
+  return false;
 }
 
 // ============================================================================
@@ -291,7 +375,7 @@ export const App: React.FC = () => {
 };
 
 // ============================================================================
-// Qelya v0.6.0 Zero-Chrome Pure Intent Shell
+// Qelya v0.7.0 Zero-Chrome Pure Intent Shell ("Living Intelligence")
 // ============================================================================
 
 const QelyaIntentShell: React.FC = () => {
@@ -312,7 +396,24 @@ const QelyaIntentShell: React.FC = () => {
   const [dissolving, setDissolving] = useState(false);
 
   const [intentBusy, setIntentBusy] = useState(false);
+  const [streamStageLabel, setStreamStageLabel] = useState<string | null>(null);
   const [mutating, setMutating] = useState(false);
+
+  // v0.7.0 Interactive Surfaces State: Timer, Markets, Persistent Smart Notes
+  const [timerState, setTimerState] = useState<TimerUiState>({
+    label: 'Minuteur 5 min',
+    totalSeconds: 300,
+    remainingSeconds: 300,
+    elapsedSeconds: 0,
+    isRunning: false,
+    isStopwatch: false,
+    completed: false,
+  });
+  const [marketsCurrency, setMarketsCurrency] = useState<'EUR' | 'USD'>(
+    () => loadPersistedState().marketsCurrency ?? 'EUR'
+  );
+  const [marketsRefreshSeq, setMarketsRefreshSeq] = useState(0);
+  const [notes, setNotes] = useState<NoteRecord[]>(() => loadPersistedNotes());
 
   // Contextual sub-sheets invoked strictly from L'Œil or inside materialized Bank/Generated surfaces
   const [visionOpen, setVisionOpen] = useState(false);
@@ -354,13 +455,13 @@ const QelyaIntentShell: React.FC = () => {
     [refreshSpendingAnalytics]
   );
 
-  // Silently hydrate live data on mount so summoned surfaces appear instantaneously
+  // Silently hydrate live data & notes on mount so summoned surfaces appear instantaneously
   useEffect(() => {
     let mounted = true;
     liquidWs.connect();
 
     const hydrate = async () => {
-      const boot = await apiBootstrap();
+      const [boot, notesRes] = await Promise.all([apiBootstrap(), apiGetNotes()]);
       if (!mounted) return;
       const persisted = loadPersistedState();
       const hydratedDeck: MasterDeckState = boot.live
@@ -371,6 +472,10 @@ const QelyaIntentShell: React.FC = () => {
           };
       setMasterDeck(hydratedDeck);
       void refreshSpendingAnalytics(hydratedDeck.vault_pay);
+
+      if (notesRes.live && notesRes.data.notes.length > 0) {
+        setNotes(notesRes.data.notes);
+      }
     };
 
     void hydrate();
@@ -391,12 +496,171 @@ const QelyaIntentShell: React.FC = () => {
     };
   }, [refreshSpendingAnalytics]);
 
+  // Live 1-second Timer / Stopwatch Ticker with Web Audio Crystal Chime on Completion
+  useEffect(() => {
+    if (!timerState.isRunning) return;
+    const id = window.setInterval(() => {
+      setTimerState((prev) => {
+        if (!prev.isRunning) return prev;
+        if (prev.isStopwatch) {
+          return { ...prev, elapsedSeconds: prev.elapsedSeconds + 1 };
+        }
+        if (prev.remainingSeconds <= 1) {
+          playTimerCrystalChime();
+          tactileFeedback.playSuccessPop();
+          pushToast(`${prev.label} terminé`);
+          return {
+            ...prev,
+            remainingSeconds: 0,
+            isRunning: false,
+            completed: true,
+          };
+        }
+        return {
+          ...prev,
+          remainingSeconds: prev.remainingSeconds - 1,
+        };
+      });
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [timerState.isRunning, pushToast]);
+
+  // Timer Actions
+  const handleToggleTimer = useCallback(() => {
+    setTimerState((prev) => {
+      if (prev.completed && !prev.isStopwatch) {
+        return {
+          ...prev,
+          remainingSeconds: prev.totalSeconds,
+          completed: false,
+          isRunning: true,
+        };
+      }
+      return { ...prev, isRunning: !prev.isRunning };
+    });
+  }, []);
+
+  const handleResetTimer = useCallback(() => {
+    setTimerState((prev) => ({
+      ...prev,
+      remainingSeconds: prev.totalSeconds,
+      elapsedSeconds: 0,
+      isRunning: false,
+      completed: false,
+    }));
+  }, []);
+
+  const handleAddTimerSeconds = useCallback((deltaSeconds: number) => {
+    setTimerState((prev) => {
+      if (prev.isStopwatch) return prev;
+      const nextRemaining = Math.max(5, prev.remainingSeconds + deltaSeconds);
+      const nextTotal = Math.max(prev.totalSeconds, nextRemaining);
+      return {
+        ...prev,
+        totalSeconds: nextTotal,
+        remainingSeconds: nextRemaining,
+        completed: false,
+      };
+    });
+  }, []);
+
+  const handleSelectTimerPreset = useCallback((preset: TimerPreset) => {
+    setTimerState({
+      label: preset.title,
+      totalSeconds: preset.seconds,
+      remainingSeconds: preset.seconds,
+      elapsedSeconds: 0,
+      isRunning: Boolean(preset.isStopwatch),
+      isStopwatch: Boolean(preset.isStopwatch),
+      completed: false,
+    });
+  }, []);
+
+  // Markets Currency Preference
+  const handleChangeMarketsCurrency = useCallback((currency: 'EUR' | 'USD') => {
+    setMarketsCurrency(currency);
+    savePersistedPatch({ marketsCurrency: currency });
+  }, []);
+
+  // Smart Notes CRUD (instant localStorage persistence + silent /api/v1/notes sync)
+  const handleAddNote = useCallback(
+    async (text: string) => {
+      const clean = text.trim();
+      if (!clean) return;
+      const now = new Date().toISOString();
+      const optimisticId = `note_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`;
+      const optimisticNote: NoteRecord = {
+        id: optimisticId,
+        text: clean,
+        done: false,
+        pinned: false,
+        created_at: now,
+        updated_at: now,
+      };
+      setNotes((prev) => {
+        const next = [optimisticNote, ...prev];
+        savePersistedNotes(next);
+        return next;
+      });
+      pushToast('Note enregistrée');
+      const res = await apiCreateNote(clean, false);
+      if (res.live && res.data.notes.length > 0) {
+        setNotes(res.data.notes);
+      }
+    },
+    [pushToast]
+  );
+
+  const handleToggleNoteDone = useCallback((id: string) => {
+    let targetDone = false;
+    setNotes((prev) => {
+      const next = prev.map((n) => {
+        if (n.id !== id) return n;
+        targetDone = !n.done;
+        return { ...n, done: targetDone, updated_at: new Date().toISOString() };
+      });
+      savePersistedNotes(next);
+      return next;
+    });
+    void apiUpdateNote(id, { done: targetDone });
+  }, []);
+
+  const handleToggleNotePin = useCallback((id: string) => {
+    let targetPinned = false;
+    setNotes((prev) => {
+      const next = prev.map((n) => {
+        if (n.id !== id) return n;
+        targetPinned = !n.pinned;
+        return { ...n, pinned: targetPinned, updated_at: new Date().toISOString() };
+      });
+      savePersistedNotes(next);
+      return next;
+    });
+    void apiUpdateNote(id, { pinned: targetPinned });
+  }, []);
+
+  const handleDeleteNote = useCallback(
+    (id: string) => {
+      setNotes((prev) => {
+        const next = prev.filter((n) => n.id !== id);
+        savePersistedNotes(next);
+        return next;
+      });
+      pushToast('Note supprimée');
+      void apiDeleteNote(id);
+    },
+    [pushToast]
+  );
+
   // Surface Navigation Helpers (Push, Back, Smooth Dissolve to Empty Void)
   const materializeSurface = useCallback((nextSurface: ActiveSurface) => {
     setDissolving(false);
     setActiveSurface((prev) => {
       if (prev.kind !== 'empty' && nextSurface.kind !== 'empty') {
-        const isSameDomain = prev.kind !== 'generated' && prev.kind === nextSurface.kind;
+        const isSameDomain =
+          prev.kind !== 'generated' &&
+          prev.kind !== 'split' &&
+          prev.kind === nextSurface.kind;
         const isSameStreamingReplacement =
           prev.kind === 'generated' &&
           nextSurface.kind === 'generated' &&
@@ -481,7 +745,6 @@ const QelyaIntentShell: React.FC = () => {
     const SR = w.SpeechRecognition || w.webkitSpeechRecognition;
 
     if (!SR) {
-      // Graceful fallback on browsers without Web Speech API: focus input gently
       const inputEl = document.getElementById('omni-intent-input') as HTMLInputElement | null;
       inputEl?.focus();
       return;
@@ -806,12 +1069,185 @@ const QelyaIntentShell: React.FC = () => {
     []
   );
 
-  // Unified Intent Execution Engine (Structured Chip Commands + Natural French/English Routing)
+  // Helper to resolve one side of a Side-by-Side Comparison Split
+  const resolveSplitTarget = useCallback(
+    async (target: SplitSideTarget): Promise<SingleMaterializedSurface> => {
+      if (target.kind === 'domain') {
+        return { kind: target.surface, key: ++surfaceSeqRef.current };
+      }
+      const res = await apiStreamIntent(target.query);
+      return {
+        kind: 'generated',
+        card: res.data.card,
+        tier: res.data.tier,
+        latencyMs: res.data.latency_ms,
+        prompt: target.query,
+        key: ++surfaceSeqRef.current,
+      };
+    },
+    []
+  );
+
+  // ============================================================================
+  // Contextual Follow-Ups on Active Surface (v0.7.0 Living Intelligence)
+  // ============================================================================
+
+  const tryContextualFollowUp = useCallback(
+    async (trimmed: string): Promise<boolean> => {
+      const norm = normalizeForRouting(trimmed);
+
+      // A. Active Timer follow-ups ("ajoute 2 min", "pause", "reprends", "reset")
+      if (activeSurface.kind === 'timer') {
+        if (/^(pause|mets en pause|stop|arrete)$/.test(norm)) {
+          setTimerState((prev) => ({ ...prev, isRunning: false }));
+          pushToast('Minuteur en pause');
+          return true;
+        }
+        if (/^(reprends|reprendre|continue|demarre|lance|play|start)$/.test(norm)) {
+          setTimerState((prev) => ({ ...prev, isRunning: true, completed: false }));
+          pushToast('Minuteur relancé');
+          return true;
+        }
+        if (/^(reinitialise|recommence|remets a zero|zero)$/.test(norm)) {
+          handleResetTimer();
+          pushToast('Minuteur réinitialisé');
+          return true;
+        }
+        if (/\b(ajoute|rajoute|plus|retire|enleve)\b|^[+-]\s*\d/.test(norm)) {
+          const delta = parseTimerDeltaSeconds(trimmed);
+          if (delta !== null) {
+            handleAddTimerSeconds(delta);
+            const absMin = Math.round(Math.abs(delta) / 60);
+            const label =
+              Math.abs(delta) >= 60 && delta % 60 === 0
+                ? `${delta > 0 ? '+' : '−'}${absMin} min`
+                : `${delta > 0 ? '+' : '−'}${Math.abs(delta)} s`;
+            pushToast(`Minuteur ajusté (${label})`);
+            return true;
+          }
+        }
+      }
+
+      // B. Active Markets follow-ups ("en USD", "en dollars", "en EUR", "actualise")
+      if (activeSurface.kind === 'markets') {
+        if (/^(?:en\s+)?(usd|dollars?|\$)$/.test(norm)) {
+          handleChangeMarketsCurrency('USD');
+          pushToast('Affichage en dollars (USD)');
+          return true;
+        }
+        if (/^(?:en\s+)?(eur|euros?|€)$/.test(norm)) {
+          handleChangeMarketsCurrency('EUR');
+          pushToast('Affichage en euros (EUR)');
+          return true;
+        }
+        if (/^(actualise|rafraichis|refresh|mets a jour)$/.test(norm)) {
+          setMarketsRefreshSeq((s) => s + 1);
+          pushToast('Actualisation des cours…');
+          return true;
+        }
+      }
+
+      // C. Active Bank follow-ups ("gèle Netflix", "dégèle iCloud", "plafonne Spotify à 15€")
+      if (activeSurface.kind === 'bank') {
+        const subMatch = masterDeck.vault_pay.subscriptions.find((sub) => {
+          const firstWord = normalizeForRouting(sub.merchant_name).split(' ')[0];
+          return firstWord.length >= 3 && norm.includes(firstWord);
+        });
+        if (subMatch) {
+          if (/\b(gele|geler|freeze|bloque|bloquer|stop|coupe)\b/.test(norm)) {
+            await handleControlSubscription(subMatch.id, 'frozen');
+            return true;
+          }
+          if (/\b(degele|degeler|reactive|reactiver|active|activer|debloque)\b/.test(norm)) {
+            await handleControlSubscription(subMatch.id, 'active');
+            return true;
+          }
+          if (/\b(plafonne|plafonner|plafond|limite)\b/.test(norm)) {
+            const num = trimmed.match(/(\d+(?:[.,]\d{1,2})?)/);
+            const limitMinor = num ? Math.round(parseFloat(num[1].replace(',', '.')) * 100) : subMatch.amount_minor;
+            await handleControlSubscription(subMatch.id, 'capped', limitMinor);
+            return true;
+          }
+        }
+      }
+
+      // D. Active Notes follow-ups ("ajoute acheter du pain", "ajouter ...")
+      if (activeSurface.kind === 'notes') {
+        const addMatch = trimmed.match(/^(?:ajoute|ajouter|rajoute|nouvelle note)\s*[:\-]?\s*(.+)$/i);
+        if (addMatch && addMatch[1]?.trim()) {
+          await handleAddNote(addMatch[1].trim());
+          return true;
+        }
+      }
+
+      // E. Active Weather follow-ups ("et à Tokyo ?", "et Lyon ?", "demain à Dakar ?")
+      if (surfaceHasWeather(activeSurface)) {
+        const followCityMatch = trimmed.match(
+          /^(?:et\s+(?:a|à|au|en|sur|pour)?\s*|plut[oô]t\s+(?:a|à)?\s*|demain\s+(?:a|à)?\s*|à\s+|a\s+)([A-Za-zÀ-ÿ][A-Za-zÀ-ÿ\s-]{1,28})\??$/i
+        );
+        if (followCityMatch && followCityMatch[1]) {
+          const city = followCityMatch[1].trim();
+          const cityNorm = normalizeForRouting(city);
+          if (!/\b(banque|notes|marches|minuteur|agenda|projets|usd|eur)\b/.test(cityNorm)) {
+            setIntentBusy(true);
+            setStreamStageLabel('Données en direct…');
+            try {
+              const res = await apiStreamIntent(`météo ${city}`, {
+                onStage: (ev) => {
+                  if (ev.stage !== 'ready') setStreamStageLabel(ev.label);
+                },
+              });
+              materializeSurface({
+                kind: 'generated',
+                card: res.data.card,
+                tier: res.data.tier,
+                latencyMs: res.data.latency_ms,
+                prompt: trimmed,
+                key: ++surfaceSeqRef.current,
+              });
+            } finally {
+              setIntentBusy(false);
+              setStreamStageLabel(null);
+            }
+            return true;
+          }
+        }
+      }
+
+      return false;
+    },
+    [
+      activeSurface,
+      handleAddNote,
+      handleAddTimerSeconds,
+      handleChangeMarketsCurrency,
+      handleControlSubscription,
+      handleResetTimer,
+      masterDeck.vault_pay.subscriptions,
+      materializeSurface,
+      pushToast,
+    ]
+  );
+
+  // ============================================================================
+  // Unified Intent Execution Engine (SSE Streaming + Native Surfaces + Split)
+  // ============================================================================
+
   const handleRunIntent = useCallback(
     async (command: string) => {
       const trimmed = stripWakeWord(command);
       if (!trimmed) return;
       const lower = trimmed.toLowerCase();
+
+      // 0. Quick copy chip ("copy:<text>")
+      if (lower.startsWith('copy:')) {
+        const textToCopy = trimmed.slice('copy:'.length).trim();
+        if (textToCopy) {
+          void navigator.clipboard?.writeText(textToCopy).catch(() => {});
+          pushToast('Traduction copiée');
+        }
+        return;
+      }
 
       // 1. Structured timeline:add:<title>:<hh>:<mm>:<location>
       if (trimmed === 'timeline_add_keynote' || lower.startsWith('timeline:add:')) {
@@ -912,7 +1348,12 @@ const QelyaIntentShell: React.FC = () => {
         return;
       }
 
-      // 6. In-place voice-mutation chips when a generated surface is open
+      // 6. Contextual Follow-Ups on Active Surface (Weather, Timer, Markets, Bank, Notes)
+      if (await tryContextualFollowUp(trimmed)) {
+        return;
+      }
+
+      // 7. In-place voice-mutation chips when a generated surface is open
       const isInPlaceMutation =
         activeSurface.kind === 'generated' &&
         (lower.includes('sans gluten') ||
@@ -929,7 +1370,31 @@ const QelyaIntentShell: React.FC = () => {
         return;
       }
 
-      // 7. Pure Intent-First Classification (Dissolve / Domain Surface / Live Gateway Surface)
+      // 8. Natural Side-by-Side Comparison Split ("compare météo Paris et Tokyo", "banque et notes")
+      const splitRequest = parseComparisonSplit(trimmed);
+      if (splitRequest) {
+        setIntentBusy(true);
+        setStreamStageLabel('Composition de la comparaison…');
+        try {
+          const [left, right] = await Promise.all([
+            resolveSplitTarget(splitRequest.left),
+            resolveSplitTarget(splitRequest.right),
+          ]);
+          materializeSurface({
+            kind: 'split',
+            left,
+            right,
+            prompt: trimmed,
+            key: ++surfaceSeqRef.current,
+          });
+        } finally {
+          setIntentBusy(false);
+          setStreamStageLabel(null);
+        }
+        return;
+      }
+
+      // 9. Pure Intent-First Classification
       const route = classifyIntent(trimmed);
 
       if (route.type === 'dissolve') {
@@ -939,6 +1404,22 @@ const QelyaIntentShell: React.FC = () => {
 
       if (route.type === 'domain') {
         tactileFeedback.playTap('light');
+
+        if (route.surface === 'timer') {
+          const parsed = parseTimerIntent(trimmed);
+          setTimerState({
+            label: parsed.label,
+            totalSeconds: parsed.durationSeconds,
+            remainingSeconds: parsed.durationSeconds,
+            elapsedSeconds: 0,
+            isRunning: parsed.autoStart,
+            isStopwatch: parsed.isStopwatch,
+            completed: false,
+          });
+        } else if (route.surface === 'notes' && route.noteCapture) {
+          await handleAddNote(route.noteCapture);
+        }
+
         materializeSurface({
           kind: route.surface,
           prompt: trimmed,
@@ -947,21 +1428,98 @@ const QelyaIntentShell: React.FC = () => {
         return;
       }
 
+      if (route.type === 'news') {
+        setIntentBusy(true);
+        setStreamStageLabel('Données en direct…');
+        try {
+          const newsRes = await apiGetNews();
+          setStreamStageLabel('Composition de l’interface…');
+          const newsCard = buildNewsCardFromResponse(newsRes.data);
+          materializeSurface({
+            kind: 'generated',
+            card: newsCard,
+            tier: newsRes.data.live ? 'En direct' : 'Instantané',
+            latencyMs: 18,
+            prompt: trimmed,
+            key: ++surfaceSeqRef.current,
+          });
+        } finally {
+          setIntentBusy(false);
+          setStreamStageLabel(null);
+        }
+        return;
+      }
+
+      // 10. Real SSE Streaming Intent Execution (POST /api/v1/stream/intent with seamless fallback)
       setIntentBusy(true);
+      setStreamStageLabel('Analyse de votre intention…');
       try {
         const activeCardId =
           activeSurface.kind === 'generated' ? activeSurface.card.card_id : undefined;
-        const res = await apiRunIntent(route.query, activeCardId);
+
+        const res = await apiStreamIntent(route.query, {
+          activeCardId,
+          onStage: (event) => {
+            if (event.stage !== 'ready') {
+              setStreamStageLabel(event.label);
+            }
+          },
+        });
+
         const directive = res.data.surface_directive;
+        const meta = res.data.surface_meta;
+
         if (directive === 'clear') {
           dissolveToVoid();
           return;
         }
+
+        if (directive === 'timer') {
+          const parsed = parseTimerIntent(trimmed);
+          const duration =
+            typeof meta?.duration_seconds === 'number' ? meta.duration_seconds : parsed.durationSeconds;
+          const isStopwatch =
+            typeof meta?.is_stopwatch === 'boolean' ? meta.is_stopwatch : parsed.isStopwatch;
+          setTimerState({
+            label: meta?.label || parsed.label,
+            totalSeconds: duration,
+            remainingSeconds: duration,
+            elapsedSeconds: 0,
+            isRunning: true,
+            isStopwatch,
+            completed: false,
+          });
+          materializeSurface({
+            kind: 'timer',
+            prompt: trimmed,
+            key: ++surfaceSeqRef.current,
+          });
+          return;
+        }
+
+        if (directive === 'notes') {
+          if (meta?.created_note_text) {
+            const notesRes = await apiGetNotes();
+            if (notesRes.live && notesRes.data.notes.length > 0) {
+              setNotes(notesRes.data.notes);
+            } else {
+              await handleAddNote(meta.created_note_text);
+            }
+          }
+          materializeSurface({
+            kind: 'notes',
+            prompt: trimmed,
+            key: ++surfaceSeqRef.current,
+          });
+          return;
+        }
+
         if (
           directive === 'bank' ||
           directive === 'timeline' ||
           directive === 'projects' ||
-          directive === 'nearby'
+          directive === 'nearby' ||
+          directive === 'markets'
         ) {
           materializeSurface({
             kind: directive,
@@ -970,6 +1528,7 @@ const QelyaIntentShell: React.FC = () => {
           });
           return;
         }
+
         materializeSurface({
           kind: 'generated',
           card: res.data.card,
@@ -980,11 +1539,13 @@ const QelyaIntentShell: React.FC = () => {
         });
       } finally {
         setIntentBusy(false);
+        setStreamStageLabel(null);
       }
     },
     [
       activeSurface,
       dissolveToVoid,
+      handleAddNote,
       handleControlSubscription,
       handleCreateVirtualCard,
       handleMutateVoice,
@@ -992,6 +1553,8 @@ const QelyaIntentShell: React.FC = () => {
       handleTimelineAction,
       materializeSurface,
       pushToast,
+      resolveSplitTarget,
+      tryContextualFollowUp,
     ]
   );
 
@@ -1044,15 +1607,103 @@ const QelyaIntentShell: React.FC = () => {
     ]
   );
 
+  // Reusable renderer for any single materialized surface (used in solo & side-by-side split)
+  const renderSingleSurface = (surface: SingleMaterializedSurface) => {
+    switch (surface.kind) {
+      case 'bank':
+        return (
+          <VaultPayCard
+            data={masterDeck.vault_pay}
+            spendingAnalytics={spendingAnalytics}
+            onControlSubscription={handleControlSubscription}
+            onOpenQuickPay={() => setQuickPayOpen(true)}
+            onQuickPayP2P={(recipient, amountMinor, memo) =>
+              void handleQuickPayP2P(recipient, amountMinor, memo)
+            }
+            onCreateVirtualCard={handleCreateVirtualCard}
+            onSplitTransaction={handleSplitTransaction}
+            onTriggerIntent={(cmd) => void handleRunIntent(cmd)}
+            onNotifyToast={(msg) => pushToast(msg)}
+          />
+        );
+      case 'timeline':
+        return (
+          <LivingTimelineCard
+            data={masterDeck.living_timeline}
+            onTimelineAction={handleTimelineAction}
+            onTriggerIntent={(cmd) => void handleRunIntent(cmd)}
+          />
+        );
+      case 'projects':
+        return (
+          <ExecutionDeckCard
+            data={masterDeck.execution_deck}
+            onToggleProject={handleToggleProject}
+            onAddProject={handleAddProject}
+            onTriggerIntent={(cmd) => void handleRunIntent(cmd)}
+          />
+        );
+      case 'nearby':
+        return (
+          <SpatialRadarCard
+            data={masterDeck.spatial_radar}
+            onTriggerIntent={(cmd) => void handleRunIntent(cmd)}
+            onSelectMerchant={handleSelectRadarMerchant}
+          />
+        );
+      case 'timer':
+        return (
+          <TimerSurface
+            timer={timerState}
+            onToggleRun={handleToggleTimer}
+            onReset={handleResetTimer}
+            onAddSeconds={handleAddTimerSeconds}
+            onSelectPreset={handleSelectTimerPreset}
+          />
+        );
+      case 'markets':
+        return (
+          <MarketsSurface
+            currency={marketsCurrency}
+            onChangeCurrency={handleChangeMarketsCurrency}
+            refreshSignal={marketsRefreshSeq}
+            onNotifyToast={pushToast}
+          />
+        );
+      case 'notes':
+        return (
+          <NotesSurface
+            notes={notes}
+            onAddNote={(text) => void handleAddNote(text)}
+            onToggleDone={handleToggleNoteDone}
+            onTogglePin={handleToggleNotePin}
+            onDeleteNote={handleDeleteNote}
+          />
+        );
+      case 'generated':
+        return (
+          <EphemeralCardOverlay
+            surfaceMode
+            card={surface.card}
+            tier={surface.tier}
+            latencyMs={surface.latencyMs}
+            streaming={surface.streaming}
+            mutating={mutating}
+            onShareCard={handleShareActiveCard}
+            onResolvePermission={handleResolvePermission}
+            onMutateVoice={handleMutateVoice}
+            onDissolve={dissolveToVoid}
+            handlers={generatedHandlers}
+          />
+        );
+    }
+  };
+
   const isSurfaceActive = activeSurface.kind !== 'empty';
   const auraKey = getSurfaceAuraKey(activeSurface);
 
   return (
-    <div
-      className="qelya-v6-shell"
-      id="qelya-v6-shell"
-      data-surface={auraKey}
-    >
+    <div className="qelya-v6-shell" id="qelya-v6-shell" data-surface={auraKey}>
       {/* 1. Ultra-Minimal Top Header: QelyaMark + Wordmark ONLY (Right completely empty at rest) */}
       <header className="qelya-v6-header" aria-label="En-tête Qelya">
         <div
@@ -1114,6 +1765,7 @@ const QelyaIntentShell: React.FC = () => {
           <QelyaLivingOrb
             listening={voiceListening}
             busy={intentBusy}
+            stageLabel={streamStageLabel}
             voiceInterim={voiceInterim}
             onActivateVoice={toggleVoiceListening}
           />
@@ -1122,76 +1774,45 @@ const QelyaIntentShell: React.FC = () => {
             key={activeSurface.key}
             id={`qelya-surface-${activeSurface.kind}`}
             className={`qelya-v6-surface-stage${
-              dissolving ? ' qelya-v6-surface-stage--dissolving' : ''
-            }`}
+              activeSurface.kind === 'split' ? ' qelya-v6-surface-stage--split' : ''
+            }${dissolving ? ' qelya-v6-surface-stage--dissolving' : ''}`}
             aria-label="Surface active Qelya"
           >
-            {activeSurface.prompt && (
+            {(activeSurface.prompt || (intentBusy && streamStageLabel)) && (
               <div className="qelya-v6-prompt-echo-row">
-                <span className="qelya-v6-prompt-echo" id="qelya-prompt-echo">
-                  « {activeSurface.prompt} »
-                </span>
+                {intentBusy && streamStageLabel ? (
+                  <span className="qelya-v7-stream-pill" id="qelya-stream-stage" role="status">
+                    <span className="qelya-v7-live-dot" aria-hidden="true" />
+                    {streamStageLabel}
+                  </span>
+                ) : (
+                  activeSurface.prompt && (
+                    <span className="qelya-v6-prompt-echo" id="qelya-prompt-echo">
+                      « {activeSurface.prompt} »
+                    </span>
+                  )
+                )}
               </div>
             )}
 
-            <div className="qelya-v6-surface-scroll-frame">
-              {activeSurface.kind === 'bank' && (
-                <VaultPayCard
-                  data={masterDeck.vault_pay}
-                  spendingAnalytics={spendingAnalytics}
-                  onControlSubscription={handleControlSubscription}
-                  onOpenQuickPay={() => setQuickPayOpen(true)}
-                  onQuickPayP2P={(recipient, amountMinor, memo) =>
-                    void handleQuickPayP2P(recipient, amountMinor, memo)
-                  }
-                  onCreateVirtualCard={handleCreateVirtualCard}
-                  onSplitTransaction={handleSplitTransaction}
-                  onTriggerIntent={(cmd) => void handleRunIntent(cmd)}
-                  onNotifyToast={(msg) => pushToast(msg)}
-                />
-              )}
-
-              {activeSurface.kind === 'timeline' && (
-                <LivingTimelineCard
-                  data={masterDeck.living_timeline}
-                  onTimelineAction={handleTimelineAction}
-                  onTriggerIntent={(cmd) => void handleRunIntent(cmd)}
-                />
-              )}
-
-              {activeSurface.kind === 'projects' && (
-                <ExecutionDeckCard
-                  data={masterDeck.execution_deck}
-                  onToggleProject={handleToggleProject}
-                  onAddProject={handleAddProject}
-                  onTriggerIntent={(cmd) => void handleRunIntent(cmd)}
-                />
-              )}
-
-              {activeSurface.kind === 'nearby' && (
-                <SpatialRadarCard
-                  data={masterDeck.spatial_radar}
-                  onTriggerIntent={(cmd) => void handleRunIntent(cmd)}
-                  onSelectMerchant={handleSelectRadarMerchant}
-                />
-              )}
-
-              {activeSurface.kind === 'generated' && (
-                <EphemeralCardOverlay
-                  surfaceMode
-                  card={activeSurface.card}
-                  tier={activeSurface.tier}
-                  latencyMs={activeSurface.latencyMs}
-                  streaming={activeSurface.streaming}
-                  mutating={mutating}
-                  onShareCard={handleShareActiveCard}
-                  onResolvePermission={handleResolvePermission}
-                  onMutateVoice={handleMutateVoice}
-                  onDissolve={dissolveToVoid}
-                  handlers={generatedHandlers}
-                />
-              )}
-            </div>
+            {activeSurface.kind === 'split' ? (
+              <div className="qelya-v7-split-grid" id="qelya-split-comparison">
+                <div className="qelya-v7-split-pane">
+                  <div className="qelya-v6-surface-scroll-frame">
+                    {renderSingleSurface(activeSurface.left)}
+                  </div>
+                </div>
+                <div className="qelya-v7-split-pane">
+                  <div className="qelya-v6-surface-scroll-frame">
+                    {renderSingleSurface(activeSurface.right)}
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <div className="qelya-v6-surface-scroll-frame">
+                {renderSingleSurface(activeSurface)}
+              </div>
+            )}
           </section>
         )}
       </main>

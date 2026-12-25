@@ -1,5 +1,5 @@
 # =============================================================================
-# Qelya v0.5.0 — Android Release Pipeline
+# Qelya v0.7.0 — Android Release Pipeline
 # Triggered on v* tag push or manual dispatch: runs unit tests, builds & signs
 # the Android APK, verifies signature + badging, computes SHA-256, and attaches
 # Qelya-<tag>-android.apk (+ .sha256) to the GitHub Release.
@@ -14,7 +14,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "Release tag to publish (e.g. v0.5.0). Defaults to current ref."
+        description: "Release tag to publish (e.g. v0.7.0). Defaults to current ref."
         required: false
         type: string
 

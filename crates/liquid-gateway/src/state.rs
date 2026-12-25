@@ -34,24 +34,26 @@ use crate::dto::{
     AuthLogoutRequest, AuthPasskeyLoginRequest, AuthRegionRequest, AuthRegisterPasskeyRequest,
     AuthRegisterPasskeyResponse, AuthRegisterRequest, AuthRevokeSessionRequest,
     AuthSessionResponse, AuthStatusResponse, AutonomyUpdateRequest, AutonomyUpdateResponse,
-    BootstrapResponse, DailySpendingPointDto, ExecutionDeckDataDto, FxRatesResponse,
-    GatewayMetricsSnapshot, HealthResponse, HistoryListResponse, IntentResponse, LcbpHeaderDto,
-    LedgerBalancesDto, LedgerJournalResponse, LedgerTransferRequest, LedgerTransferResponse,
-    LivingTimelineDataDto, MasterDeckStateDto, McpCallRequest, McpCallResponse, McpListResponse,
-    McpRegisterRequest, McpRegisterResponse, McpToggleRequest, McpToggleResponse, MutateResponse,
-    P2pChallengeRequest, P2pChallengeResponse, PayExecuteRequest, PayExecuteResponse,
-    PaymentReceiptDto, PermissionResolveRequest, PermissionResolveResponse, PersistCardRequest,
-    PersistedCardResponse, PersistedCardsListResponse, ProactiveActResponse,
-    ProactivePulseIdRequest, ProactivePulseUpdateResponse, ProactiveSnapshotResponse,
-    ProactiveSnoozeRequest, RadarMerchantDto, RecentCardEntry, RecentTransactionDto,
-    ReturnRouteDto, RoutineCreateRequest, RoutineMutationResponse, RoutineRunRequest,
-    RoutineRunResponse, RoutineToggleRequest, RoutinesListResponse, ShareResponse,
-    SharedCardResponse, SingleUseCardRequest, SingleUseCardResponse, SingleUseVirtualCardDto,
-    SpatialRadarDataDto, SpendingAnalyticsResponse, SpendingCategoryDto,
-    SubscriptionControlRequest, SubscriptionControlResponse, SubscriptionItemDto,
-    SubsystemHealthDto, TimelineActionRequest, TimelineActionResponse, ToggleProjectResponse,
-    TransitNearbyDto, UpdatePreferencesRequest, UpdatePreferencesResponse, VaultPayDataDto,
-    VisionResponse, VisionStageFrameDto, WasmTelemetryDto,
+    BootstrapResponse, CreateNoteRequest, DailySpendingPointDto, DeleteNoteResponse,
+    ExecutionDeckDataDto, FxRatesResponse, GatewayMetricsSnapshot, HealthResponse,
+    HistoryListResponse, IntentResponse, LcbpHeaderDto, LedgerBalancesDto, LedgerJournalResponse,
+    LedgerTransferRequest, LedgerTransferResponse, LivingTimelineDataDto, MarketsResponse,
+    MasterDeckStateDto, McpCallRequest, McpCallResponse, McpListResponse, McpRegisterRequest,
+    McpRegisterResponse, McpToggleRequest, McpToggleResponse, MutateResponse, NewsResponse,
+    NoteDto, NoteMutationResponse, NotesListResponse, P2pChallengeRequest, P2pChallengeResponse,
+    PayExecuteRequest, PayExecuteResponse, PaymentReceiptDto, PermissionResolveRequest,
+    PermissionResolveResponse, PersistCardRequest, PersistedCardResponse,
+    PersistedCardsListResponse, ProactiveActResponse, ProactivePulseIdRequest,
+    ProactivePulseUpdateResponse, ProactiveSnapshotResponse, ProactiveSnoozeRequest,
+    RadarMerchantDto, RecentCardEntry, RecentTransactionDto, ReturnRouteDto, RoutineCreateRequest,
+    RoutineMutationResponse, RoutineRunRequest, RoutineRunResponse, RoutineToggleRequest,
+    RoutinesListResponse, ShareResponse, SharedCardResponse, SingleUseCardRequest,
+    SingleUseCardResponse, SingleUseVirtualCardDto, SpatialRadarDataDto,
+    SpendingAnalyticsResponse, SpendingCategoryDto, SubscriptionControlRequest,
+    SubscriptionControlResponse, SubscriptionItemDto, SubsystemHealthDto, TimelineActionRequest,
+    TimelineActionResponse, ToggleProjectResponse, TransitNearbyDto, UpdateNoteRequest,
+    UpdatePreferencesRequest, UpdatePreferencesResponse, VaultPayDataDto, VisionResponse,
+    VisionStageFrameDto, WasmTelemetryDto,
 };
 use crate::error::GatewayError;
 use crate::middleware::{RateLimitDecision, SlidingWindowLimiter};
@@ -557,6 +559,7 @@ impl AppState {
             service: "liquid-gateway".to_string(),
             protocol: "LCBP v0.1".to_string(),
             version: env!("CARGO_PKG_VERSION").to_string(),
+            llm_provider: self.router.active_llm_provider().to_string(),
             http_port: self.config.http_port,
             quic_port: self.config.quic_port,
             ledger_balanced: balanced,
@@ -736,13 +739,32 @@ impl AppState {
             )
         };
 
-        let result = self.router.route_intent_with_deck(
+        let mut result = self.router.route_intent_with_deck(
             DEMO_USER_ID,
             trimmed,
             &prefs,
             Some(&timeline_snapshot),
             Some(&deck_snapshot),
         )?;
+
+        // Auto-persist smart notes captured via intent (`"note : acheter du café"`, `"écris une note ..."`)
+        if result.surface_directive.as_deref() == Some("notes") {
+            let captured_text = result
+                .surface_meta
+                .as_ref()
+                .and_then(|m| m.get("created_note_text"))
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from);
+            if let Some(note_text) = captured_text {
+                let saved = self.store.create_note(note_text.clone(), false);
+                result.surface_meta = Some(serde_json::json!({
+                    "created_note_id": saved.id,
+                    "created_note_text": saved.text,
+                }));
+            }
+        }
 
         // Push card onto reactive Ephemeral Stack (or clear active cards on `clear` directive),
         // record in recent cards ring buffer, and cache any issued TX_CHALLENGE.
@@ -802,6 +824,7 @@ impl AppState {
             json_size_bytes,
             wasm_telemetry,
             surface_directive: result.surface_directive.clone(),
+            surface_meta: result.surface_meta.clone(),
         };
 
         Ok((result, dto))
@@ -1855,6 +1878,98 @@ impl AppState {
             updated_at: snap.updated_at,
             rates: snap.rates,
         }
+    }
+
+    /// Returns live CoinGecko crypto & markets quotes (`BTC`, `ETH`, `SOL`, `XAU`)
+    /// with 5-min TTL cache and deterministic offline fallback (`GET /api/v1/markets`).
+    #[must_use]
+    pub fn markets(&self) -> MarketsResponse {
+        let snap = liquid_mcp::fetch_live_markets();
+        MarketsResponse {
+            source: snap.source,
+            live: snap.live,
+            updated_at: snap.updated_at,
+            assets: snap.assets,
+        }
+    }
+
+    /// Returns live Franceinfo RSS French news headlines with 10-min TTL cache and
+    /// crisp French editorial offline fallback (`GET /api/v1/news`).
+    #[must_use]
+    pub fn news(&self) -> NewsResponse {
+        let snap = liquid_mcp::fetch_live_news();
+        NewsResponse {
+            source: snap.source,
+            live: snap.live,
+            updated_at: snap.updated_at,
+            items: snap.items,
+        }
+    }
+
+    /// Lists all persisted smart notes from `QelyaStore` (`GET /api/v1/notes`).
+    #[must_use]
+    pub fn list_notes(&self) -> NotesListResponse {
+        let notes: Vec<NoteDto> = self
+            .store
+            .list_notes()
+            .into_iter()
+            .map(NoteDto::from)
+            .collect();
+        let count = notes.len();
+        NotesListResponse { notes, count }
+    }
+
+    /// Creates and persists a new smart note in `QelyaStore` (`POST /api/v1/notes`).
+    pub fn create_note(&self, req: CreateNoteRequest) -> Result<NoteMutationResponse, GatewayError> {
+        let text = req.text.trim();
+        if text.is_empty() {
+            return Err(GatewayError::BadRequest(
+                "note text must not be empty".to_string(),
+            ));
+        }
+        let clipped: String = text.chars().take(500).collect();
+        let created = NoteDto::from(self.store.create_note(clipped, req.pinned));
+        let list = self.list_notes();
+        Ok(NoteMutationResponse {
+            note: created,
+            notes: list.notes,
+            count: list.count,
+        })
+    }
+
+    /// Updates a persisted smart note in `QelyaStore` (`PATCH /api/v1/notes/{id}`).
+    pub fn update_note(
+        &self,
+        id: &str,
+        req: UpdateNoteRequest,
+    ) -> Result<NoteMutationResponse, GatewayError> {
+        let clean_text = req
+            .text
+            .map(|t| t.trim().chars().take(500).collect::<String>())
+            .filter(|t| !t.is_empty());
+        let updated = self
+            .store
+            .update_note(id, clean_text, req.done, req.pinned)
+            .ok_or_else(|| GatewayError::NotFound(format!("note '{id}' not found")))?;
+        let list = self.list_notes();
+        Ok(NoteMutationResponse {
+            note: NoteDto::from(updated),
+            notes: list.notes,
+            count: list.count,
+        })
+    }
+
+    /// Deletes a persisted smart note from `QelyaStore` (`DELETE /api/v1/notes/{id}`).
+    pub fn delete_note(&self, id: &str) -> Result<DeleteNoteResponse, GatewayError> {
+        if !self.store.delete_note(id) {
+            return Err(GatewayError::NotFound(format!("note '{id}' not found")));
+        }
+        let list = self.list_notes();
+        Ok(DeleteNoteResponse {
+            deleted_id: id.to_string(),
+            notes: list.notes,
+            count: list.count,
+        })
     }
 
     /// Returns recent double-entry journal entries and the global zero-drift trial balance report.

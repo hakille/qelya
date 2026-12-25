@@ -75,6 +75,12 @@ public enum LiquidTokens {
                 return accentAction
             case .nearby:
                 return accentAlert
+            case .timer:
+                return accentCyan
+            case .markets:
+                return accentFinance
+            case .notes:
+                return accentAlert
             case .generated(let card):
                 return accent(for: card.tone)
             }
@@ -99,7 +105,7 @@ public enum LiquidTokens {
 
     public enum Brand {
         public static let name: String = "Qelya"
-        public static let version: String = "0.6.0"
+        public static let version: String = "0.7.0"
         public static let taglineFR: String = "Votre quotidien, sans friction"
     }
 
