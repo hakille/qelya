@@ -1,0 +1,703 @@
+/* ============================================================================
+   Liquid Cards OS — Silky Consumer Bottom Sheets & Tactile Product Modals
+   Imported automatically via base.css (@import './product-sheets.css').
+   Covers: QuickPaySheet, ReceiptSheet, AddEventModal, ProfileSettingsSheet.
+   ============================================================================ */
+
+@keyframes sheetBackdropIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes sheetSlideUp {
+  from {
+    opacity: 0;
+    transform: translateY(44px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes nfcBeaconPulse {
+  0% {
+    transform: scale(0.92);
+    opacity: 0.72;
+  }
+  70% {
+    transform: scale(1.42);
+    opacity: 0;
+  }
+  100% {
+    transform: scale(1.42);
+    opacity: 0;
+  }
+}
+
+/* Shared Sheet Backdrop & Spring Slide-Up Sheet */
+.sheet-backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: 56;
+  background: rgba(5, 8, 17, 0.76);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  padding: 12px 10px 10px;
+  animation: sheetBackdropIn 180ms ease-out;
+}
+
+.liquid-sheet {
+  position: relative;
+  width: 100%;
+  max-height: calc(100% - 16px);
+  background: linear-gradient(180deg, #172136 0%, var(--bg-surface) 24%, #111829 100%);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sheet);
+  box-shadow: var(--shadow-sheet);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  animation: sheetSlideUp 320ms var(--ease-sheet);
+  will-change: transform, opacity;
+}
+
+.sheet-drag-handle {
+  width: 40px;
+  height: 4px;
+  border-radius: var(--radius-pill);
+  background: rgba(148, 163, 184, 0.34);
+  margin: 10px auto 4px;
+  flex-shrink: 0;
+}
+
+.sheet-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 18px 12px;
+  border-bottom: 1px solid var(--border-subtle);
+  flex-shrink: 0;
+}
+
+.sheet-title {
+  font-size: 16px;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+  color: var(--text-primary);
+}
+
+.sheet-subtitle {
+  font-size: 12px;
+  color: var(--text-secondary);
+  margin-top: 1px;
+}
+
+.sheet-close-btn {
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  background: rgba(15, 23, 42, 0.72);
+  border: 1px solid var(--border-crisp);
+  color: var(--text-secondary);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  transition: all var(--dur-fast) ease;
+}
+
+.sheet-close-btn:hover {
+  color: var(--text-primary);
+  border-color: var(--border-strong);
+  background: var(--bg-surface-elevated);
+}
+
+.sheet-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 16px 18px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.sheet-footer {
+  padding: 12px 18px 16px;
+  border-top: 1px solid var(--border-subtle);
+  background: rgba(10, 15, 29, 0.56);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.sheet-primary-btn {
+  width: 100%;
+  height: 46px;
+  border-radius: 14px;
+  background: var(--accent-action);
+  color: #F8FAFC;
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  box-shadow: 0 8px 20px rgba(37, 99, 235, 0.28), 0 1px 0 rgba(248, 250, 252, 0.16) inset;
+  transition: background var(--dur-fast) ease, transform var(--dur-instant) var(--ease-spring), opacity var(--dur-fast) ease;
+}
+
+.sheet-primary-btn:hover:not(:disabled) {
+  background: var(--accent-action-hover);
+}
+
+.sheet-primary-btn:active:not(:disabled) {
+  transform: scale(0.985);
+}
+
+.sheet-primary-btn:disabled {
+  opacity: 0.42;
+  cursor: default;
+  box-shadow: none;
+}
+
+.sheet-primary-btn--finance {
+  background: var(--accent-finance);
+  color: #05130E;
+  box-shadow: 0 8px 20px rgba(16, 185, 129, 0.24);
+}
+
+.sheet-primary-btn--finance:hover:not(:disabled) {
+  background: var(--accent-finance-hover);
+  color: #F8FAFC;
+}
+
+.sheet-secondary-btn {
+  width: 100%;
+  height: 40px;
+  border-radius: 12px;
+  background: var(--bg-surface-elevated);
+  border: 1px solid var(--border-crisp);
+  color: var(--text-primary);
+  font-size: 13px;
+  font-weight: 550;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  transition: all var(--dur-fast) ease;
+}
+
+.sheet-secondary-btn:hover {
+  border-color: var(--border-strong);
+  background: var(--bg-surface-hover);
+}
+
+/* Clean Sheet Form Inputs */
+.sheet-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.sheet-label {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  letter-spacing: 0.01em;
+}
+
+.sheet-input {
+  width: 100%;
+  height: 42px;
+  padding: 0 13px;
+  border-radius: 12px;
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-crisp);
+  color: var(--text-primary);
+  font-size: 13.5px;
+  transition: border-color var(--dur-fast) ease, background var(--dur-fast) ease;
+}
+
+.sheet-input::placeholder {
+  color: var(--text-muted);
+}
+
+.sheet-input:focus {
+  border-color: var(--accent-action);
+  background: #0D1425;
+}
+
+/* ============================================================================
+   QuickPay Sheet (Apple Cash × Revolut Send / Receive)
+   ============================================================================ */
+
+.quickpay-tabs {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px;
+  padding: 3px;
+  border-radius: 12px;
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-crisp);
+}
+
+.quickpay-tab {
+  height: 32px;
+  border-radius: 9px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  transition: all var(--dur-fast) var(--ease-spring);
+}
+
+.quickpay-tab:hover {
+  color: var(--text-primary);
+}
+
+.quickpay-tab.is-active,
+.quickpay-tab--active {
+  background: var(--bg-surface-elevated);
+  color: var(--text-primary);
+  box-shadow: 0 2px 8px rgba(2, 6, 18, 0.4), 0 1px 0 var(--border-specular) inset;
+}
+
+.quickpay-contacts {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  padding: 2px 0;
+}
+
+.quickpay-contacts::-webkit-scrollbar {
+  display: none;
+}
+
+.contact-avatar-btn {
+  flex: 1;
+  min-width: 66px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 6px;
+  border-radius: 15px;
+  background: var(--bg-surface-subtle);
+  border: 1px solid var(--border-subtle);
+  transition: all var(--dur-fast) var(--ease-spring);
+}
+
+.contact-avatar-btn:hover {
+  border-color: var(--border-strong);
+  background: var(--bg-surface-elevated);
+}
+
+.contact-avatar-btn.is-selected,
+.contact-avatar-btn--selected {
+  background: var(--accent-action-soft);
+  border-color: var(--accent-action);
+  transform: translateY(-1px);
+}
+
+.contact-avatar-circle {
+  width: 38px;
+  height: 38px;
+  border-radius: 50%;
+  background: linear-gradient(145deg, #213152 0%, #141E33 100%);
+  border: 1px solid var(--border-strong);
+  color: var(--text-primary);
+  font-size: 13px;
+  font-weight: 650;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.contact-avatar-btn.is-selected .contact-avatar-circle,
+.contact-avatar-btn--selected .contact-avatar-circle {
+  background: var(--accent-action);
+  border-color: #60A5FA;
+  color: #F8FAFC;
+}
+
+.contact-avatar-name {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+  white-space: nowrap;
+}
+
+.quickpay-amount-display {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 8px 0 4px;
+  gap: 4px;
+}
+
+.quickpay-amount-value {
+  font-size: 40px;
+  font-weight: 700;
+  letter-spacing: -0.035em;
+  line-height: 1.05;
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+}
+
+.quickpay-amount-hint {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+/* Tactile Circular Keypad Grid */
+.keypad-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px 14px;
+  max-width: 280px;
+  width: 100%;
+  margin: 0 auto;
+}
+
+.keypad-key {
+  width: 64px;
+  height: 52px;
+  margin: 0 auto;
+  border-radius: 999px;
+  background: rgba(27, 37, 59, 0.62);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-primary);
+  font-size: 20px;
+  font-weight: 550;
+  font-variant-numeric: tabular-nums;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: background var(--dur-instant) ease,
+    border-color var(--dur-instant) ease,
+    transform var(--dur-instant) var(--ease-spring);
+}
+
+.keypad-key:hover {
+  background: var(--bg-surface-elevated);
+  border-color: var(--border-strong);
+}
+
+.keypad-key:active {
+  background: var(--accent-action-soft);
+  border-color: var(--accent-action-border);
+  transform: scale(0.92);
+}
+
+.keypad-key--muted {
+  background: transparent;
+  border-color: transparent;
+  color: var(--text-secondary);
+}
+
+.keypad-key--muted:hover {
+  background: rgba(27, 37, 59, 0.45);
+  color: var(--text-primary);
+}
+
+/* Receive QR + NFC Panel */
+.quickpay-qr-panel {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+  padding: 16px;
+  border-radius: 20px;
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-crisp);
+  text-align: center;
+}
+
+.quickpay-qr-frame {
+  padding: 14px;
+  border-radius: 18px;
+  background: #F8FAFC;
+  box-shadow: 0 12px 28px rgba(2, 6, 18, 0.5);
+}
+
+.nfc-pulse-badge {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 14px;
+  border-radius: var(--radius-pill);
+  background: var(--accent-finance-soft);
+  border: 1px solid var(--accent-finance-border);
+  color: #34D399;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.nfc-pulse-dot {
+  position: relative;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--accent-finance);
+}
+
+.nfc-pulse-dot::after {
+  content: '';
+  position: absolute;
+  inset: -4px;
+  border-radius: 50%;
+  border: 1.5px solid var(--accent-finance);
+  animation: nfcBeaconPulse 1.9s var(--ease-spring) infinite;
+}
+
+/* ============================================================================
+   Digital Receipt Sheet (Apple Wallet Paper-Glass Card)
+   ============================================================================ */
+
+.receipt-paper-card {
+  position: relative;
+  padding: 18px;
+  border-radius: 18px;
+  background: linear-gradient(165deg, #192338 0%, #101727 100%);
+  border: 1px solid var(--border-crisp);
+  box-shadow: var(--shadow-card);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.receipt-hero {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 6px;
+  padding-bottom: 14px;
+  border-bottom: 1px dashed rgba(148, 163, 184, 0.24);
+}
+
+.receipt-merchant-badge {
+  width: 48px;
+  height: 48px;
+  border-radius: 15px;
+  background: var(--bg-surface-elevated);
+  border: 1px solid var(--border-strong);
+  color: var(--text-primary);
+  font-size: 18px;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin-bottom: 4px;
+}
+
+.receipt-amount {
+  font-size: 30px;
+  font-weight: 700;
+  letter-spacing: -0.03em;
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+}
+
+.receipt-meta-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.receipt-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 12.5px;
+}
+
+.receipt-row-key {
+  color: var(--text-secondary);
+}
+
+.receipt-row-val {
+  color: var(--text-primary);
+  font-weight: 550;
+  text-align: right;
+}
+
+/* ============================================================================
+   Add Event Quick Creator Pills
+   ============================================================================ */
+
+.time-preset-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+.time-preset-pill {
+  height: 32px;
+  padding: 0 13px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-crisp);
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  transition: all var(--dur-fast) ease;
+}
+
+.time-preset-pill:hover {
+  color: var(--text-primary);
+  border-color: var(--border-strong);
+}
+
+.time-preset-pill.is-active,
+.time-preset-pill--active {
+  background: var(--accent-action-soft);
+  border-color: var(--accent-action);
+  color: #60A5FA;
+}
+
+/* ============================================================================
+   Consumer Profile & Preferences Sheet
+   ============================================================================ */
+
+.profile-sheet {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.liquid-sheet.profile-sheet {
+  gap: 0;
+}
+
+.profile-identity-card {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 14px;
+  border-radius: 16px;
+  background: linear-gradient(145deg, #1A253D 0%, #111829 100%);
+  border: 1px solid var(--border-crisp);
+}
+
+.profile-avatar-lg {
+  width: 48px;
+  height: 48px;
+  border-radius: 50%;
+  background: linear-gradient(145deg, #3B82F6 0%, #1D4ED8 100%);
+  color: #F8FAFC;
+  font-size: 16px;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  box-shadow: 0 6px 16px rgba(59, 130, 246, 0.28);
+}
+
+.profile-section {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.profile-section-title {
+  font-size: 11.5px;
+  font-weight: 650;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+}
+
+.pref-chip-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+.pref-chip {
+  height: 32px;
+  padding: 0 12px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-crisp);
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 550;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  transition: all var(--dur-fast) var(--ease-spring);
+}
+
+.pref-chip:hover {
+  color: var(--text-primary);
+  border-color: var(--border-strong);
+}
+
+.pref-chip.is-active,
+.pref-chip--active {
+  background: var(--accent-action-soft);
+  border-color: var(--accent-action);
+  color: #F8FAFC;
+}
+
+.profile-slider-card {
+  padding: 12px 14px;
+  border-radius: 14px;
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.profile-slider-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12.5px;
+}
+
+.profile-security-box {
+  padding: 12px 14px;
+  border-radius: 14px;
+  background: var(--accent-finance-soft);
+  border: 1px solid var(--accent-finance-border);
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  font-size: 12px;
+  color: var(--text-primary);
+  line-height: 1.45;
+}
+
+.profile-dev-link {
+  align-self: center;
+  padding: 6px 10px;
+  font-size: 11.5px;
+  color: var(--text-muted);
+  transition: color var(--dur-fast) ease;
+}
+
+.profile-dev-link:hover {
+  color: var(--text-secondary);
+}

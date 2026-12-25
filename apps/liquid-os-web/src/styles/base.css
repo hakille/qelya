@@ -1,0 +1,346 @@
+/* ============================================================================
+   Liquid Cards OS — Base Reset, Typography, Sliders & Product Sheet Import
+   ============================================================================ */
+
+@import './product-sheets.css';
+@import './rich-primitives.css';
+@import './hubs-proactive.css';
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  width: 100%;
+  background-color: var(--bg-backdrop);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 1.45;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+
+button,
+input,
+textarea,
+select {
+  font: inherit;
+  color: inherit;
+  background: none;
+  border: none;
+  outline: none;
+}
+
+button {
+  cursor: pointer;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+button:focus-visible,
+input:focus-visible,
+textarea:focus-visible,
+a:focus-visible {
+  outline: 2px solid var(--accent-action);
+  outline-offset: 2px;
+}
+
+a {
+  color: inherit;
+  text-decoration: none;
+}
+
+img,
+svg {
+  display: block;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum" 1, "lnum" 1;
+}
+
+.mono {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Refined minimalist scrollbars */
+::-webkit-scrollbar {
+  width: 4px;
+  height: 4px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.2);
+  border-radius: 999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(148, 163, 184, 0.38);
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* Semantic Status Pills */
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: var(--radius-pill);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+
+.badge--neutral {
+  background: rgba(148, 163, 184, 0.11);
+  color: var(--text-secondary);
+  border: 1px solid rgba(148, 163, 184, 0.2);
+}
+
+.badge--action {
+  background: var(--accent-action-soft);
+  color: #60A5FA;
+  border: 1px solid var(--accent-action-border);
+}
+
+.badge--finance {
+  background: var(--accent-finance-soft);
+  color: #34D399;
+  border: 1px solid var(--accent-finance-border);
+}
+
+.badge--alert {
+  background: var(--accent-alert-soft);
+  color: #FBBF24;
+  border: 1px solid var(--accent-alert-border);
+}
+
+/* Tactile Apple-style Precision Range Slider */
+.liquid-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 6px;
+  border-radius: var(--radius-pill);
+  background: linear-gradient(90deg, var(--bg-canvas) 0%, #162136 100%);
+  border: 1px solid var(--border-subtle);
+  cursor: pointer;
+  transition: border-color var(--dur-fast) ease;
+}
+
+.liquid-slider:hover {
+  border-color: var(--border-strong);
+}
+
+.liquid-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--text-primary);
+  border: 2px solid var(--accent-action);
+  box-shadow: 0 2px 8px rgba(2, 6, 18, 0.65);
+  transition: transform var(--dur-fast) var(--ease-spring), box-shadow var(--dur-fast) ease;
+}
+
+.liquid-slider::-webkit-slider-thumb:hover {
+  transform: scale(1.1);
+}
+
+.liquid-slider::-webkit-slider-thumb:active {
+  transform: scale(0.96);
+  box-shadow: 0 0 0 5px rgba(59, 130, 246, 0.2);
+}
+
+.liquid-slider::-moz-range-thumb {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--text-primary);
+  border: 2px solid var(--accent-action);
+  box-shadow: 0 2px 8px rgba(2, 6, 18, 0.65);
+  transition: transform var(--dur-fast) var(--ease-spring);
+}
+
+.liquid-slider::-moz-range-track {
+  height: 6px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-canvas);
+}
+
+/* Sleek Compact Switch Toggle */
+.liquid-switch {
+  position: relative;
+  width: 38px;
+  height: 22px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-crisp);
+  transition: background var(--dur-fast) ease, border-color var(--dur-fast) ease;
+  flex-shrink: 0;
+}
+
+.liquid-switch::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--text-secondary);
+  transition: transform var(--dur-med) var(--ease-spring), background var(--dur-fast) ease;
+}
+
+.liquid-switch.is-on,
+.liquid-switch--on {
+  background: var(--accent-action);
+  border-color: var(--accent-action);
+}
+
+.liquid-switch.is-on::after,
+.liquid-switch--on::after {
+  transform: translateX(16px);
+  background: var(--text-primary);
+}
+
+/* Subtle Consumer Header Hub Icon Buttons (Apps connectées & Autonomie IA) */
+.os-header-icon-btn {
+  position: relative;
+  width: 30px;
+  height: 30px;
+  border-radius: 10px;
+  background: rgba(21, 29, 47, 0.72);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: all var(--dur-fast) ease;
+  flex-shrink: 0;
+}
+
+.os-header-icon-btn:hover {
+  color: var(--text-primary);
+  border-color: var(--border-strong);
+  background: var(--bg-surface-elevated);
+}
+
+.os-header-icon-btn:active {
+  transform: scale(0.94);
+}
+
+.os-header-icon-btn--active {
+  color: #60A5FA;
+  border-color: var(--accent-action-border);
+  background: var(--accent-action-soft);
+}
+
+.os-header-badge {
+  position: absolute;
+  top: -4px;
+  right: -4px;
+  min-width: 15px;
+  height: 15px;
+  padding: 0 3.5px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-surface-elevated);
+  border: 1px solid var(--border-strong);
+  color: var(--text-primary);
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 13px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.os-header-amber-dot {
+  position: absolute;
+  top: -2px;
+  right: -2px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--accent-alert);
+  border: 1.5px solid var(--bg-canvas);
+  box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.25);
+}
+
+/* Actionable Toast with 1-click Undo */
+.os-toast--actionable {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 10px 7px 14px;
+  max-width: calc(100% - 24px);
+}
+
+.os-toast-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.os-toast-undo-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 10px;
+  border-radius: var(--radius-pill);
+  background: rgba(59, 130, 246, 0.2);
+  border: 1px solid rgba(59, 130, 246, 0.45);
+  color: #93C5FD;
+  font-size: 11px;
+  font-weight: 650;
+  flex-shrink: 0;
+  transition: background var(--dur-fast) ease, color var(--dur-fast) ease;
+}
+
+.os-toast-undo-btn:hover {
+  background: rgba(59, 130, 246, 0.34);
+  color: var(--text-primary);
+}
+
+/* Reduced motion respect */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

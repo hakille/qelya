@@ -1,0 +1,18 @@
+[package]
+name = "liquid-ledger"
+version = "0.1.0"
+edition = "2021"
+description = "Double-entry financial ledger, zero-trust TX_CHALLENGE coordinator, strict idempotency, and virtual card subscription kill-switch for Liquid Cards OS"
+license = "MIT"
+
+[dependencies]
+liquid-crypto = { path = "../liquid-crypto" }
+rusqlite = { version = "0.32", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+uuid = { version = "1", features = ["v4", "serde"] }
+chrono = { version = "0.4", features = ["serde"] }
+parking_lot = "0.12"
+rand = "0.8"
+hex = "0.4"

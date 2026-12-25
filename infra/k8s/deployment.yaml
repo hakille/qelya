@@ -1,0 +1,245 @@
+# =============================================================================
+# Liquid Cards OS — Kubernetes Production Manifests (Regional Edge Cell)
+# Includes: Deployment, HTTP/WS & QUIC/HTTP3 UDP Services, PDB, HPA (3..50)
+# =============================================================================
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: liquid-os
+  labels:
+    app.kubernetes.io/part-of: liquid-cards-os
+    pod-security.kubernetes.io/enforce: restricted
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: liquid-gateway
+  namespace: liquid-os
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: liquid-gateway-config
+  namespace: liquid-os
+data:
+  LIQUID_BIND_HOST: "0.0.0.0"
+  LIQUID_HTTP_PORT: "8080"
+  LIQUID_QUIC_PORT: "8443"
+  LIQUID_STATIC_DIR: "/app/static"
+  LIQUID_DATA_REGION: "eu-west-paris"
+  RUST_LOG: "liquid_gateway=info,tower_http=warn"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: liquid-gateway
+  namespace: liquid-os
+  labels:
+    app.kubernetes.io/name: liquid-gateway
+    app.kubernetes.io/component: edge-gateway
+    app.kubernetes.io/part-of: liquid-cards-os
+spec:
+  replicas: 3
+  revisionHistoryLimit: 5
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 25%
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: liquid-gateway
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: liquid-gateway
+        app.kubernetes.io/component: edge-gateway
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8080"
+        prometheus.io/path: "/api/v1/health"
+    spec:
+      serviceAccountName: liquid-gateway
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: DoNotSchedule
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: liquid-gateway
+      containers:
+        - name: liquid-gateway
+          image: ghcr.io/liquid-cards-os/liquid-gateway:2.0.0
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http-ws
+              containerPort: 8080
+              protocol: TCP
+            - name: quic-lcbp
+              containerPort: 8443
+              protocol: UDP
+          envFrom:
+            - configMapRef:
+                name: liquid-gateway-config
+          env:
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: liquid-gateway-secrets
+                  key: database_url
+            - name: REDIS_URL
+              valueFrom:
+                secretKeyRef:
+                  name: liquid-gateway-secrets
+                  key: redis_url
+            - name: LIQUID_JWT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: liquid-gateway-secrets
+                  key: jwt_secret
+          resources:
+            requests:
+              cpu: "250m"
+              memory: "256Mi"
+            limits:
+              cpu: "1000m"
+              memory: "1Gi"
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          startupProbe:
+            httpGet:
+              path: /api/v1/health
+              port: http-ws
+            failureThreshold: 12
+            periodSeconds: 5
+          readinessProbe:
+            httpGet:
+              path: /api/v1/health
+              port: http-ws
+            initialDelaySeconds: 3
+            periodSeconds: 5
+            timeoutSeconds: 2
+            failureThreshold: 3
+          livenessProbe:
+            httpGet:
+              path: /api/v1/health
+              port: http-ws
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 2
+            failureThreshold: 3
+          volumeMounts:
+            - name: tmp-runtime
+              mountPath: /tmp
+      volumes:
+        - name: tmp-runtime
+          emptyDir:
+            medium: Memory
+            sizeLimit: 64Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: liquid-gateway-http
+  namespace: liquid-os
+  labels:
+    app.kubernetes.io/name: liquid-gateway
+spec:
+  type: LoadBalancer
+  externalTrafficPolicy: Local
+  selector:
+    app.kubernetes.io/name: liquid-gateway
+  ports:
+    - name: https-ws
+      port: 443
+      targetPort: http-ws
+      protocol: TCP
+    - name: http-internal
+      port: 8080
+      targetPort: http-ws
+      protocol: TCP
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: liquid-gateway-quic
+  namespace: liquid-os
+  labels:
+    app.kubernetes.io/name: liquid-gateway
+    transport: quic-http3
+spec:
+  type: LoadBalancer
+  externalTrafficPolicy: Local
+  selector:
+    app.kubernetes.io/name: liquid-gateway
+  ports:
+    - name: quic-http3
+      port: 443
+      targetPort: quic-lcbp
+      protocol: UDP
+    - name: quic-lcbp-direct
+      port: 8443
+      targetPort: quic-lcbp
+      protocol: UDP
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: liquid-gateway-pdb
+  namespace: liquid-os
+spec:
+  minAvailable: 2
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: liquid-gateway
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: liquid-gateway-hpa
+  namespace: liquid-os
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: liquid-gateway
+  minReplicas: 3
+  maxReplicas: 50
+  behavior:
+    scaleUp:
+      stabilizationWindowSeconds: 15
+      policies:
+        - type: Percent
+          value: 100
+          periodSeconds: 30
+    scaleDown:
+      stabilizationWindowSeconds: 180
+      policies:
+        - type: Percent
+          value: 20
+          periodSeconds: 60
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 65
+    - type: Resource
+      resource:
+        name: memory
+        target:
+          type: Utilization
+          averageUtilization: 75

@@ -1,0 +1,139 @@
+// Liquid Cards OS — Official UniFFI Interface Definition (`liquid_core.udl`)
+//
+// Maps 1:1 to `crates/liquid-core/src/uniffi_api.rs`, `src/error.rs`, and `src/reflex.rs`
+// for zero-copy Swift (iOS 17+ XCFramework) and Kotlin (Android API 29+ JNA) codegen
+// via `uniffi-bindgen`.
+
+namespace liquid_core {
+    /// Normalizes a French/international telegraphic command (lowercase, accent folding, whitespace cleanup).
+    string normalize_telegraphic(string input);
+
+    /// Formats a minor-unit monetary amount (e.g. `4860`, `"EUR"`) into a French localized display string (`"48,60 €"`).
+    string format_minor_currency(i64 amount_minor, string currency);
+};
+
+/// Unified FFI error enum mirroring `crates/liquid-core/src/error.rs::CoreError`.
+[Error]
+interface CoreError {
+    Crypto(string message);
+    Validation(string message);
+    Lcbp(string message);
+    Ast(string message);
+    Json(string message);
+    Hex(string message);
+    Sqlite(string message);
+    LockPoisoned(string message);
+    NotFound(string message);
+    InvalidInput(string message);
+};
+
+/// Thread-safe on-device Liquid Cards OS runtime handle bridging:
+/// - 3-Layer Reactive OS State Machine (Master Deck + Ephemeral Stack)
+/// - Encrypted Personal Memory Graph (SQLite + ChaCha20-Poly1305 / HKDF-SHA256)
+/// - Tier 0 Offline Reflex Classifier (< 20 ms, zero network)
+/// - Deterministic Calculator (`0x11`) & Interactive Quiz Engine (`0x12`)
+/// - Direct Voice Mutation Engine (`COMPONENT_PATCH`)
+/// - Authenticated LCBP v0.1 Binary Frame Decoder
+/// - Hardware/Software Enclave Ed25519 `TX_CHALLENGE` Signer
+interface LiquidCoreHandle {
+    /// Creates a ready-to-use demo runtime handle seeded for `usr_demo`.
+    [Name=new_demo, Throws=CoreError]
+    constructor();
+
+    /// Creates a deterministic runtime handle from 64-char hex-encoded 32-byte enclave and memory keys.
+    [Name=with_seed_hex, Throws=CoreError]
+    constructor(string enclave_seed_hex, string memory_master_key_hex);
+
+    /// Returns the on-device hardware/software enclave key identifier.
+    string device_key_id();
+
+    /// Returns the hex-encoded Ed25519 public key for server device registration.
+    string device_public_key_hex();
+
+    /// Serializes the full reactive `LiquidOsState` snapshot to JSON.
+    [Throws=CoreError]
+    string snapshot_state_json();
+
+    /// Returns the materialized Master Deck cards (`LivingTimeline`, `ExecutionDeck`, `SpatialRadar`) as JSON.
+    [Throws=CoreError]
+    string get_master_deck_json();
+
+    /// Legacy alias for `get_master_deck_json`.
+    [Throws=CoreError]
+    string master_deck_cards_json();
+
+    /// Returns all active cards currently on the Layer B Ephemeral Stack as JSON.
+    [Throws=CoreError]
+    string get_ephemeral_stack_json();
+
+    /// Returns the decrypted Personal Memory Graph snapshot (`MemoryGraphSnapshot`) as JSON.
+    [Throws=CoreError]
+    string memory_snapshot_json();
+
+    /// Processes a telegraphic Omni-Input command offline (< 20 ms Tier 0 reflex, calculator, quiz,
+    /// bill-split, subscription guard, schedule/transit, daily briefing, budget pulse).
+    /// Returns serialized `ReflexClassification` JSON if handled offline, or `null` to escalate to Tier 1/2.
+    [Throws=CoreError]
+    string? process_telegraphic_input(string command);
+
+    /// Legacy alias for `process_telegraphic_input`.
+    [Throws=CoreError]
+    string? classify_offline_intent_json(string command);
+
+    /// Evaluates a deterministic arithmetic, percentage, unit, currency, or tip expression offline
+    /// and pushes the compiled `CalculatorCard` (`0x11`) onto the Ephemeral Stack.
+    [Throws=CoreError]
+    string? evaluate_calculator(string expression);
+
+    /// Generates an interactive Quiz / Guided Choice card (`QuizCard`, `0x12`) offline
+    /// and pushes it onto the Ephemeral Stack.
+    [Throws=CoreError]
+    string? generate_quiz(string topic);
+
+    /// Applies an atomic direct voice mutation (`COMPONENT_PATCH`) to an active Ephemeral Card
+    /// and returns the updated `CardSchema` JSON.
+    [Throws=CoreError]
+    string? mutate_active_card_voice(u64 card_id, string command);
+
+    /// Legacy alias for `mutate_active_card_voice`.
+    [Throws=CoreError]
+    string? mutate_active_card_voice_json(u64 card_id, string command);
+
+    /// Validates and pushes an externally compiled `CardSchema` JSON onto the Ephemeral Stack.
+    [Throws=CoreError]
+    void push_card_json(string card_json);
+
+    /// Dismisses an active Ephemeral Card (swipe-left dissolve) and returns the `ArchivedCardEvent` JSON.
+    [Throws=CoreError]
+    string dismiss_card_json(u64 card_id, string reason);
+
+    /// Shifts a Living Timeline event forward by +15 minutes and returns the updated `TimelineEvent` JSON.
+    [Throws=CoreError]
+    string shift_timeline_event_15m_json(string event_id);
+
+    /// Sends a one-tap delay notification for a Living Timeline event.
+    [Throws=CoreError]
+    string notify_timeline_contact(string event_id);
+
+    /// Toggles completion on an Execution Deck project and returns the updated `ProjectMicroAction` JSON.
+    [Throws=CoreError]
+    string toggle_project_completed_json(string project_id);
+
+    /// Verifies and decrypts an authenticated LCBP v0.1 ChaCha20-Poly1305 wire frame (hex)
+    /// and returns the typed `DecodedLcbpEnvelope` JSON.
+    [Throws=CoreError]
+    string decode_lcbp_frame(string key_hex, u32 frame_seq, string frame_hex);
+
+    /// Legacy alias for `decode_lcbp_frame`.
+    [Throws=CoreError]
+    string decode_lcbp_frame_json(string key_hex, u32 frame_seq, string frame_hex);
+
+    /// Signs a server-issued `PaymentChallengePayload` JSON with the on-device Ed25519 enclave
+    /// and returns the lowercase hex signature.
+    [Throws=CoreError]
+    string sign_tx_challenge(string challenge_json);
+
+    /// Legacy alias for `sign_tx_challenge`.
+    [Throws=CoreError]
+    string sign_tx_challenge_hex(string challenge_json);
+};

@@ -1,0 +1,21 @@
+[package]
+name = "liquid-ai-router"
+version = "0.1.0"
+edition = "2021"
+description = "3-Tier Hybrid AI Router (Tier 0 Reflex, Tier 1 Wasmtime LSM + Ledger Structuring, Tier 2 L'Oeil Vision Streaming) for Liquid Cards OS"
+license = "MIT"
+
+[dependencies]
+lcbp-protocol = { path = "../lcbp-protocol" }
+liquid-primitives = { path = "../liquid-primitives" }
+liquid-crypto = { path = "../liquid-crypto" }
+liquid-ledger = { path = "../liquid-ledger" }
+liquid-wasm-sandbox = { path = "../liquid-wasm-sandbox" }
+liquid-core = { path = "../liquid-core" }
+liquid-mcp = { path = "../liquid-mcp" }
+liquid-proactive = { path = "../liquid-proactive" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+chrono = { version = "0.4", features = ["serde"] }
+hex = "0.4"

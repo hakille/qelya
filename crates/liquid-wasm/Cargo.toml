@@ -1,0 +1,20 @@
+[package]
+name = "liquid-wasm"
+version = "0.1.0"
+edition = "2021"
+description = "WebAssembly (wasm-bindgen) bindings for LCBP v0.1 decoding, cent-exact SplitAllocator rebalancing, Tier 0 offline reflex, and Ed25519 challenge signing for browsers and viral Web Cards"
+license = "MIT"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+lcbp-protocol = { path = "../lcbp-protocol" }
+liquid-primitives = { path = "../liquid-primitives" }
+liquid-crypto = { path = "../liquid-crypto" }
+liquid-core = { path = "../liquid-core", default-features = false }
+wasm-bindgen = "0.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+hex = "0.4"
+thiserror = "2"

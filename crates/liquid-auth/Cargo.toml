@@ -1,0 +1,22 @@
+[package]
+name = "liquid-auth"
+version = "0.1.0"
+edition = "2021"
+description = "Production Zero-Trust Authentication engine (Argon2id, FIDO2/WebAuthn Passkeys, HS256 JWT, RFC 9700 Rotating Refresh Token Families, Multi-Region Residency & Postgres/SQLite WAL Store) for Liquid Cards OS"
+license = "MIT"
+
+[dependencies]
+argon2 = "0.5"
+rand = "0.8"
+rand_core = { version = "0.6", features = ["getrandom"] }
+sha2 = "0.10"
+hmac = "0.12"
+base64 = "0.22"
+hex = "0.4"
+rusqlite = { version = "0.32", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+uuid = { version = "1", features = ["v4", "serde"] }
+chrono = { version = "0.4", features = ["serde"] }
+parking_lot = "0.12"

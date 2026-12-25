@@ -1,0 +1,80 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Back Folded Liquid Card Plane: Electric Blue (#3B82F6) -->
+    <path android:pathData="M34,30 L66,24 C70.2,23.2 74,26.4 74,30.7 L74,56 C74,59.7 71.3,62.9 67.6,63.6 L35.6,69.6 C31.4,70.4 27.6,67.2 27.6,62.9 L27.6,37.6 C27.6,33.9 30.3,30.7 34,30 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="74"
+                android:endY="66"
+                android:startX="28"
+                android:startY="26"
+                android:type="linear">
+                <item
+                    android:color="#60A5FA"
+                    android:offset="0.0" />
+                <item
+                    android:color="#3B82F6"
+                    android:offset="0.52" />
+                <item
+                    android:color="#1D4ED8"
+                    android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Crisp specular rim along upper back card edge -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M34,30 L66,24 C70.2,23.2 74,26.4 74,30.7 L74,56 C74,59.7 71.3,62.9 67.6,63.6 L35.6,69.6 C31.4,70.4 27.6,67.2 27.6,62.9 L27.6,37.6 C27.6,33.9 30.3,30.7 34,30 Z"
+        android:strokeWidth="1.2"
+        android:strokeColor="#4DF8FAFC" />
+
+    <!-- Subtle OLED shadow separating the two folded card planes -->
+    <path
+        android:fillColor="#660A0F1D"
+        android:pathData="M40,45 L72,39 C76.2,38.2 80,41.4 80,45.7 L80,69.5 C80,73.2 77.3,76.4 73.6,77.1 L41.6,83.1 C37.4,83.9 33.6,80.7 33.6,76.4 L33.6,52.6 C33.6,48.9 36.3,45.7 40,45 Z" />
+
+    <!-- Front Folded Liquid Card Plane: Emerald (#10B981) -->
+    <path android:pathData="M40.4,43.5 L72.4,37.5 C76.6,36.7 80.4,39.9 80.4,44.2 L80.4,69.5 C80.4,73.2 77.7,76.4 74,77.1 L42,83.1 C37.8,83.9 34,80.7 34,76.4 L34,51.1 C34,47.4 36.7,44.2 40.4,43.5 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="80"
+                android:endY="82"
+                android:startX="34"
+                android:startY="40"
+                android:type="linear">
+                <item
+                    android:color="#34D399"
+                    android:offset="0.0" />
+                <item
+                    android:color="#10B981"
+                    android:offset="0.55" />
+                <item
+                    android:color="#059669"
+                    android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Folded geometric light facet inside the front Emerald plane -->
+    <path
+        android:fillColor="#33F8FAFC"
+        android:pathData="M40.4,43.5 L72.4,37.5 C76.6,36.7 80.4,39.9 80.4,44.2 L80.4,50.5 L34,63.2 L34,51.1 C34,47.4 36.7,44.2 40.4,43.5 Z" />
+
+    <!-- Precision Qelya fold accent notch & specular outline -->
+    <path
+        android:fillColor="#F8FAFC"
+        android:pathData="M59,66.5 L71,64.2 C72.4,63.9 73.6,65.0 73.6,66.4 C73.6,67.5 72.8,68.4 71.7,68.6 L59.7,70.9 C58.3,71.2 57.1,70.1 57.1,68.7 C57.1,67.6 57.9,66.7 59,66.5 Z" />
+
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M40.4,43.5 L72.4,37.5 C76.6,36.7 80.4,39.9 80.4,44.2 L80.4,69.5 C80.4,73.2 77.7,76.4 74,77.1 L42,83.1 C37.8,83.9 34,80.7 34,76.4 L34,51.1 C34,47.4 36.7,44.2 40.4,43.5 Z"
+        android:strokeWidth="1.2"
+        android:strokeColor="#66F8FAFC" />
+</vector>

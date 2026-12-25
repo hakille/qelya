@@ -1,0 +1,17 @@
+[package]
+name = "liquid-crypto"
+version = "0.1.0"
+edition = "2021"
+description = "Zero-trust cryptographic primitives, hardware enclave signing, server attestation, and E2EE context cipher for Liquid Cards OS"
+license = "MIT"
+
+[dependencies]
+ed25519-dalek = { version = "2", features = ["rand_core", "zeroize"] }
+chacha20poly1305 = "0.10"
+sha2 = "0.10"
+hkdf = "0.12"
+rand = "0.8"
+hex = "0.4"
+zeroize = { version = "1", features = ["derive"] }
+serde = { version = "1", features = ["derive"] }
+thiserror = "2"

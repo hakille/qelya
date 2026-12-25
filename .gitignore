@@ -1,0 +1,20 @@
+# Rust build outputs
+target/
+crates/**/target/
+
+# Web OS build & dependencies
+apps/liquid-os-web/node_modules/
+apps/liquid-os-web/dist/
+
+# Android Gradle & local SDK config
+mobile/android/**/build/
+mobile/android/**/.gradle/
+mobile/android/**/local.properties
+
+# Release binaries / APKs (attach to GitHub Releases rather than git history)
+releases/
+
+# Local SQLite databases & OS metadata
+*.sqlite
+*.sqlite*
+.DS_Store

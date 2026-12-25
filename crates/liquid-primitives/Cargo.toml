@@ -1,0 +1,18 @@
+[package]
+name = "liquid-primitives"
+version = "0.1.0"
+edition = "2021"
+description = "Canonical design tokens, 15 pre-verified UI primitives, validator, and compact Binary AST codec for Liquid Cards OS"
+license = "MIT OR Apache-2.0"
+
+[features]
+default = ["std"]
+std = ["serde/std", "lcbp-protocol/std"]
+
+[dependencies]
+lcbp-protocol = { path = "../lcbp-protocol", default-features = false, features = ["serde"] }
+serde = { version = "1.0", default-features = false, features = ["derive", "alloc"] }
+
+[dev-dependencies]
+proptest = "1.5"
+serde_json = "1.0"

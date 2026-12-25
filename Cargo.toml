@@ -1,0 +1,16 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/lcbp-protocol",
+    "crates/liquid-primitives",
+    "crates/liquid-crypto",
+    "crates/liquid-ledger",
+    "crates/liquid-wasm-sandbox",
+    "crates/liquid-auth",
+    "crates/liquid-mcp",
+    "crates/liquid-proactive",
+    "crates/liquid-core",
+    "crates/liquid-ai-router",
+    "crates/liquid-wasm",
+    "crates/liquid-gateway",
+]

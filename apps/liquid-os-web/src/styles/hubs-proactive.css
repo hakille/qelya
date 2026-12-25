@@ -1,0 +1,1616 @@
+/* ============================================================================
+   Liquid Cards OS — Flagship Consumer Hubs & Proactive AI Styles
+   Pure Vanilla CSS · Strict OLED Palette (#0A0F1D .. #26324D)
+   Semantic Accents ONLY: Electric Blue (#3B82F6), Emerald (#10B981), Amber (#F59E0B)
+   Covers:
+     1. ProactivePulseStrip (Ambient Live Activity Pulse)
+     2. ConnectedAppsSheet  (Apps Connectées / MCP Hub)
+     3. AutonomyCenterSheet (Autonomie & Autorisations IA)
+     4. AuthAccountSheet    (Compte, Passkeys & International)
+   ============================================================================ */
+
+@keyframes pulseStripIn {
+  from {
+    opacity: 0;
+    transform: translateY(-8px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes pulseUrgencyHalo {
+  0% {
+    transform: scale(0.95);
+    opacity: 0.72;
+  }
+  70% {
+    transform: scale(1.85);
+    opacity: 0;
+  }
+  100% {
+    transform: scale(1.85);
+    opacity: 0;
+  }
+}
+
+@keyframes hubAccordionIn {
+  from {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes hubSpin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.hub-spin {
+  animation: hubSpin 820ms linear infinite;
+}
+
+/* ============================================================================
+   1. ProactivePulseStrip — Meta Muse × Apple Live Activities Ambient Pulse
+   ============================================================================ */
+
+.pulse-strip {
+  position: relative;
+  margin: 0 12px 10px;
+  padding: 11px 13px 11px;
+  border-radius: 18px;
+  background: linear-gradient(155deg, #182238 0%, var(--bg-surface) 58%, #11182A 100%);
+  border: 1px solid var(--border-crisp);
+  box-shadow: 0 10px 26px rgba(2, 6, 18, 0.42), 0 1px 0 var(--border-specular) inset;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  flex-shrink: 0;
+  animation: pulseStripIn 260ms var(--ease-spring);
+  transition: border-color var(--dur-fast) ease, background var(--dur-fast) ease;
+}
+
+.pulse-strip:hover {
+  border-color: var(--border-strong);
+}
+
+.pulse-strip--alert {
+  border-color: rgba(245, 158, 11, 0.34);
+}
+
+.pulse-strip--finance {
+  border-color: rgba(16, 185, 129, 0.32);
+}
+
+.pulse-strip--action {
+  border-color: rgba(59, 130, 246, 0.34);
+}
+
+.pulse-strip__top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.pulse-strip__meta {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  flex: 1;
+}
+
+.pulse-strip__dot {
+  position: relative;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.pulse-strip__dot::after {
+  content: '';
+  position: absolute;
+  inset: -3px;
+  border-radius: 50%;
+  border: 1.5px solid currentColor;
+  animation: pulseUrgencyHalo 2.4s var(--ease-spring) infinite;
+}
+
+.pulse-strip__dot--amber {
+  background: var(--accent-alert);
+  color: var(--accent-alert);
+}
+
+.pulse-strip__dot--blue {
+  background: var(--accent-action);
+  color: var(--accent-action);
+}
+
+.pulse-strip__dot--emerald {
+  background: var(--accent-finance);
+  color: var(--accent-finance);
+}
+
+.pulse-strip__source {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+  background: rgba(10, 15, 29, 0.65);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+  max-width: 170px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pulse-strip__status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: var(--radius-pill);
+  background: var(--accent-alert-soft);
+  border: 1px solid var(--accent-alert-border);
+  color: #FBBF24;
+  font-size: 10.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.pulse-strip__controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.pulse-strip__pager {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px 4px;
+  border-radius: var(--radius-pill);
+  background: rgba(10, 15, 29, 0.68);
+  border: 1px solid var(--border-subtle);
+}
+
+.pulse-strip__pager-btn {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-secondary);
+  transition: color var(--dur-fast) ease, background var(--dur-fast) ease;
+}
+
+.pulse-strip__pager-btn:hover {
+  color: var(--text-primary);
+  background: var(--bg-surface-elevated);
+}
+
+.pulse-strip__pager-count {
+  padding: 0 4px;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.pulse-strip__icon-btn {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-muted);
+  transition: color var(--dur-fast) ease, background var(--dur-fast) ease;
+}
+
+.pulse-strip__icon-btn:hover {
+  color: var(--text-primary);
+  background: rgba(27, 37, 59, 0.9);
+}
+
+.pulse-strip__copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.pulse-strip__title {
+  font-size: 13px;
+  font-weight: 620;
+  letter-spacing: -0.015em;
+  color: var(--text-primary);
+  line-height: 1.3;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pulse-strip__reason {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  line-height: 1.35;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.pulse-strip__actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 2px;
+}
+
+.pulse-strip__cta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 12px;
+  border-radius: var(--radius-pill);
+  background: var(--accent-action);
+  color: #F8FAFC;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  box-shadow: 0 4px 14px rgba(59, 130, 246, 0.28);
+  transition: background var(--dur-fast) ease, transform var(--dur-instant) var(--ease-spring), opacity var(--dur-fast) ease;
+}
+
+.pulse-strip__cta:hover:not(:disabled) {
+  background: var(--accent-action-hover);
+}
+
+.pulse-strip__cta:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.pulse-strip__cta:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.pulse-strip__cta--amber {
+  background: rgba(245, 158, 11, 0.18);
+  border: 1px solid var(--accent-alert-border);
+  color: #FDE68A;
+  box-shadow: none;
+}
+
+.pulse-strip__cta--amber:hover:not(:disabled) {
+  background: rgba(245, 158, 11, 0.26);
+}
+
+.pulse-strip__cta--emerald {
+  background: rgba(16, 185, 129, 0.16);
+  border: 1px solid var(--accent-finance-border);
+  color: #6EE7B7;
+  box-shadow: none;
+}
+
+.pulse-strip__cta--emerald:hover:not(:disabled) {
+  background: rgba(16, 185, 129, 0.24);
+}
+
+.pulse-strip__snooze {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 9px;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  border: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  font-weight: 550;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: color var(--dur-fast) ease, border-color var(--dur-fast) ease, background var(--dur-fast) ease;
+}
+
+.pulse-strip__snooze:hover {
+  color: var(--text-primary);
+  border-color: var(--border-strong);
+  background: var(--bg-surface-elevated);
+}
+
+/* ============================================================================
+   Shared Consumer Hub Sheet Utilities
+   ============================================================================ */
+
+.hub-sheet {
+  max-height: calc(100% - 14px);
+}
+
+.hub-sheet__header-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.hub-sheet__title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.hub-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.hub-section__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.hub-section__title {
+  font-size: 11.5px;
+  font-weight: 650;
+  text-transform: uppercase;
+  letter-spacing: 0.045em;
+  color: var(--text-muted);
+}
+
+.hub-section__count {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.hub-empty-box {
+  padding: 16px 14px;
+  border-radius: 14px;
+  background: var(--bg-canvas);
+  border: 1px dashed var(--border-crisp);
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  text-align: center;
+  line-height: 1.45;
+}
+
+.hub-inline-banner {
+  padding: 10px 12px;
+  border-radius: 12px;
+  font-size: 12px;
+  line-height: 1.4;
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.hub-inline-banner--error {
+  background: var(--accent-alert-soft);
+  border: 1px solid var(--accent-alert-border);
+  color: #FDE68A;
+}
+
+.hub-inline-banner--success {
+  background: var(--accent-finance-soft);
+  border: 1px solid var(--accent-finance-border);
+  color: #6EE7B7;
+}
+
+/* ============================================================================
+   2. ConnectedAppsSheet — Consumer « Apps Connectées » (MCP Hub)
+   ============================================================================ */
+
+.apps-hub__list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.apps-hub__card {
+  padding: 13px 14px;
+  border-radius: 16px;
+  background: linear-gradient(155deg, #182339 0%, #121A2C 100%);
+  border: 1px solid var(--border-crisp);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  transition: border-color var(--dur-fast) ease, opacity var(--dur-fast) ease, background var(--dur-fast) ease;
+}
+
+.apps-hub__card:hover {
+  border-color: var(--border-strong);
+}
+
+.apps-hub__card--off {
+  background: var(--bg-surface-subtle);
+  border-color: var(--border-subtle);
+}
+
+.apps-hub__card--off .apps-hub__brand-badge,
+.apps-hub__card--off .apps-hub__card-desc {
+  opacity: 0.62;
+}
+
+.apps-hub__card-top {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.apps-hub__brand-badge {
+  width: 40px;
+  height: 40px;
+  border-radius: 12px;
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-crisp);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  color: var(--text-primary);
+  box-shadow: 0 4px 12px rgba(2, 6, 18, 0.35), 0 1px 0 var(--border-specular) inset;
+}
+
+.apps-hub__brand-badge--blue {
+  background: rgba(59, 130, 246, 0.13);
+  border-color: var(--accent-action-border);
+  color: #60A5FA;
+}
+
+.apps-hub__brand-badge--emerald {
+  background: rgba(16, 185, 129, 0.13);
+  border-color: var(--accent-finance-border);
+  color: #34D399;
+}
+
+.apps-hub__brand-badge--amber {
+  background: rgba(245, 158, 11, 0.13);
+  border-color: var(--accent-alert-border);
+  color: #FBBF24;
+}
+
+.apps-hub__brand-badge--slate {
+  background: rgba(148, 163, 184, 0.12);
+  border-color: var(--border-strong);
+  color: #E2E8F0;
+}
+
+.apps-hub__card-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.apps-hub__name-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+
+.apps-hub__name {
+  font-size: 13.5px;
+  font-weight: 630;
+  letter-spacing: -0.015em;
+  color: var(--text-primary);
+}
+
+.apps-hub__cat-pill {
+  padding: 1.5px 7px;
+  border-radius: var(--radius-pill);
+  background: rgba(148, 163, 184, 0.1);
+  border: 1px solid rgba(148, 163, 184, 0.2);
+  color: var(--text-secondary);
+  font-size: 10.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.apps-hub__card-desc {
+  font-size: 12px;
+  color: var(--text-secondary);
+  line-height: 1.38;
+}
+
+.apps-hub__card-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.apps-hub__foot-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.apps-hub__tool-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 550;
+  font-variant-numeric: tabular-nums;
+}
+
+.apps-hub__state-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent-finance);
+}
+
+.apps-hub__state-dot--off {
+  background: var(--text-muted);
+}
+
+.apps-hub__preview-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 29px;
+  padding: 0 11px;
+  border-radius: var(--radius-pill);
+  background: var(--accent-action-soft);
+  border: 1px solid var(--accent-action-border);
+  color: #60A5FA;
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: all var(--dur-fast) ease;
+}
+
+.apps-hub__preview-btn:hover:not(:disabled) {
+  background: var(--accent-action);
+  border-color: var(--accent-action);
+  color: #F8FAFC;
+}
+
+.apps-hub__preview-btn:disabled {
+  background: rgba(15, 23, 42, 0.55);
+  border-color: var(--border-subtle);
+  color: var(--text-muted);
+  cursor: default;
+}
+
+/* Expandable Add External MCP App Card */
+.apps-hub__add-box {
+  border-radius: 16px;
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-crisp);
+  overflow: hidden;
+}
+
+.apps-hub__add-toggle {
+  width: 100%;
+  padding: 13px 14px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  color: var(--text-primary);
+  font-size: 13px;
+  font-weight: 600;
+  transition: background var(--dur-fast) ease;
+}
+
+.apps-hub__add-toggle:hover {
+  background: rgba(27, 37, 59, 0.45);
+}
+
+.apps-hub__add-toggle-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+}
+
+.apps-hub__add-icon {
+  width: 26px;
+  height: 26px;
+  border-radius: 8px;
+  background: var(--accent-action-soft);
+  border: 1px solid var(--accent-action-border);
+  color: #60A5FA;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.apps-hub__add-form {
+  padding: 0 14px 14px;
+  border-top: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  animation: hubAccordionIn 200ms var(--ease-spring);
+}
+
+.apps-hub__cat-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.apps-hub__cat-chip {
+  height: 28px;
+  padding: 0 10px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-crisp);
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  font-weight: 550;
+  transition: all var(--dur-fast) ease;
+}
+
+.apps-hub__cat-chip:hover {
+  color: var(--text-primary);
+  border-color: var(--border-strong);
+}
+
+.apps-hub__cat-chip.is-active {
+  background: var(--accent-action-soft);
+  border-color: var(--accent-action);
+  color: #F8FAFC;
+}
+
+/* ============================================================================
+   3. AutonomyCenterSheet — 4-Level AI Autonomy, Trust Shield & Audit Log
+   ============================================================================ */
+
+.autonomy-hub__levels {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.autonomy-hub__level-card {
+  position: relative;
+  padding: 12px 12px 11px;
+  border-radius: 15px;
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-crisp);
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  transition: border-color var(--dur-fast) ease, background var(--dur-fast) ease, transform var(--dur-instant) var(--ease-spring);
+}
+
+.autonomy-hub__level-card:hover {
+  border-color: var(--border-strong);
+  background: var(--bg-surface-subtle);
+}
+
+.autonomy-hub__level-card:active {
+  transform: scale(0.985);
+}
+
+.autonomy-hub__level-card.is-selected {
+  background: linear-gradient(155deg, rgba(59, 130, 246, 0.16) 0%, rgba(21, 29, 47, 0.96) 100%);
+  border-color: var(--accent-action);
+  box-shadow: 0 6px 18px rgba(37, 99, 235, 0.18), 0 1px 0 var(--border-specular) inset;
+}
+
+.autonomy-hub__level-card--proactive.is-selected {
+  background: linear-gradient(155deg, rgba(16, 185, 129, 0.15) 0%, rgba(21, 29, 47, 0.96) 100%);
+  border-color: var(--accent-finance);
+  box-shadow: 0 6px 18px rgba(16, 185, 129, 0.16), 0 1px 0 var(--border-specular) inset;
+}
+
+.autonomy-hub__level-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.autonomy-hub__level-num {
+  width: 22px;
+  height: 22px;
+  border-radius: 7px;
+  background: var(--bg-surface-elevated);
+  border: 1px solid var(--border-crisp);
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.autonomy-hub__level-card.is-selected .autonomy-hub__level-num {
+  background: var(--accent-action);
+  border-color: #60A5FA;
+  color: #F8FAFC;
+}
+
+.autonomy-hub__level-card--proactive.is-selected .autonomy-hub__level-num {
+  background: var(--accent-finance);
+  border-color: #34D399;
+  color: #05130E;
+}
+
+.autonomy-hub__level-title {
+  font-size: 13px;
+  font-weight: 650;
+  letter-spacing: -0.015em;
+  color: var(--text-primary);
+}
+
+.autonomy-hub__level-desc {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  line-height: 1.35;
+}
+
+/* Permanent Emerald Payment Trust Shield Callout */
+.autonomy-hub__shield {
+  padding: 12px 13px;
+  border-radius: 15px;
+  background: linear-gradient(150deg, rgba(16, 185, 129, 0.15) 0%, rgba(16, 185, 129, 0.07) 100%);
+  border: 1px solid var(--accent-finance-border);
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.autonomy-hub__shield-icon {
+  width: 32px;
+  height: 32px;
+  border-radius: 10px;
+  background: rgba(16, 185, 129, 0.18);
+  border: 1px solid var(--accent-finance-border);
+  color: #34D399;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.autonomy-hub__shield-text {
+  font-size: 12px;
+  color: var(--text-primary);
+  line-height: 1.42;
+}
+
+.autonomy-hub__shield-text strong {
+  color: #6EE7B7;
+  font-weight: 650;
+}
+
+/* Per-Domain Autonomy Matrix */
+.autonomy-hub__domains {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.autonomy-hub__domain-row {
+  padding: 10px 12px;
+  border-radius: 14px;
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.autonomy-hub__domain-left {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+}
+
+.autonomy-hub__domain-icon {
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-crisp);
+  color: var(--text-secondary);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.autonomy-hub__domain-label {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+  line-height: 1.25;
+}
+
+.autonomy-hub__domain-sub {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.autonomy-hub__seg {
+  display: inline-grid;
+  grid-template-columns: repeat(4, 28px);
+  gap: 3px;
+  padding: 3px;
+  border-radius: 10px;
+  background: var(--bg-surface-subtle);
+  border: 1px solid var(--border-crisp);
+  flex-shrink: 0;
+}
+
+.autonomy-hub__seg-btn {
+  height: 26px;
+  border-radius: 7px;
+  font-size: 11.5px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: all var(--dur-fast) ease;
+}
+
+.autonomy-hub__seg-btn:hover {
+  color: var(--text-primary);
+  background: var(--bg-surface-elevated);
+}
+
+.autonomy-hub__seg-btn.is-active {
+  background: var(--accent-action);
+  color: #F8FAFC;
+  box-shadow: 0 2px 6px rgba(37, 99, 235, 0.34);
+}
+
+.autonomy-hub__seg-btn--l3.is-active {
+  background: var(--accent-finance);
+  color: #05130E;
+  box-shadow: 0 2px 6px rgba(16, 185, 129, 0.32);
+}
+
+/* Pending Permissions Queue */
+.autonomy-hub__pending-list {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.autonomy-hub__pending-card {
+  padding: 12px 13px;
+  border-radius: 15px;
+  background: linear-gradient(155deg, rgba(245, 158, 11, 0.09) 0%, #141D31 100%);
+  border: 1px solid var(--accent-alert-border);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.autonomy-hub__pending-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.autonomy-hub__pending-title {
+  font-size: 13px;
+  font-weight: 630;
+  color: var(--text-primary);
+  line-height: 1.3;
+}
+
+.autonomy-hub__pending-reason {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  line-height: 1.38;
+}
+
+.autonomy-hub__pending-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding-top: 2px;
+}
+
+.autonomy-hub__mini-btn {
+  height: 29px;
+  padding: 0 11px;
+  border-radius: var(--radius-pill);
+  font-size: 11.5px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  transition: all var(--dur-fast) ease;
+}
+
+.autonomy-hub__mini-btn--approve {
+  background: var(--accent-action);
+  color: #F8FAFC;
+}
+
+.autonomy-hub__mini-btn--approve:hover:not(:disabled) {
+  background: var(--accent-action-hover);
+}
+
+.autonomy-hub__mini-btn--always {
+  background: var(--accent-finance-soft);
+  border: 1px solid var(--accent-finance-border);
+  color: #6EE7B7;
+}
+
+.autonomy-hub__mini-btn--always:hover:not(:disabled) {
+  background: rgba(16, 185, 129, 0.24);
+}
+
+.autonomy-hub__mini-btn--deny {
+  background: var(--bg-surface-elevated);
+  border: 1px solid var(--border-crisp);
+  color: var(--text-secondary);
+}
+
+.autonomy-hub__mini-btn--deny:hover:not(:disabled) {
+  border-color: var(--accent-alert-border);
+  color: #FDE68A;
+}
+
+/* Chronological AI Audit Log */
+.autonomy-hub__audit-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.autonomy-hub__audit-row {
+  padding: 11px 12px;
+  border-radius: 14px;
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.autonomy-hub__audit-row--undone {
+  opacity: 0.7;
+}
+
+.autonomy-hub__audit-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.autonomy-hub__audit-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.autonomy-hub__audit-app {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.autonomy-hub__audit-time {
+  font-size: 10.5px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.autonomy-hub__audit-title {
+  font-size: 12.5px;
+  font-weight: 580;
+  color: var(--text-primary);
+  line-height: 1.32;
+}
+
+.autonomy-hub__undo-btn {
+  height: 28px;
+  padding: 0 10px;
+  border-radius: var(--radius-pill);
+  background: var(--accent-alert-soft);
+  border: 1px solid var(--accent-alert-border);
+  color: #FDE68A;
+  font-size: 11.5px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+  transition: all var(--dur-fast) ease;
+}
+
+.autonomy-hub__undo-btn:hover:not(:disabled) {
+  background: rgba(245, 158, 11, 0.24);
+}
+
+.autonomy-hub__undo-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+/* ============================================================================
+   4. AuthAccountSheet — Consumer « Compte, Passkeys & International »
+   ============================================================================ */
+
+.auth-hub__identity {
+  display: flex;
+  align-items: center;
+  gap: 13px;
+  padding: 14px;
+  border-radius: 17px;
+  background: linear-gradient(148deg, #1B2741 0%, #11192B 100%);
+  border: 1px solid var(--border-crisp);
+  box-shadow: 0 8px 22px rgba(2, 6, 18, 0.35), 0 1px 0 var(--border-specular) inset;
+}
+
+.auth-hub__avatar {
+  width: 48px;
+  height: 48px;
+  border-radius: 50%;
+  background: linear-gradient(145deg, #3B82F6 0%, #1D4ED8 100%);
+  color: #F8FAFC;
+  font-size: 16px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  box-shadow: 0 6px 16px rgba(59, 130, 246, 0.3);
+}
+
+.auth-hub__identity-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.auth-hub__name-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+
+.auth-hub__name {
+  font-size: 15px;
+  font-weight: 660;
+  letter-spacing: -0.02em;
+  color: var(--text-primary);
+}
+
+.auth-hub__email {
+  font-size: 12px;
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Regional Residency Grid */
+.auth-hub__regions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.auth-hub__region-btn {
+  padding: 10px 11px;
+  border-radius: 14px;
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-crisp);
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  transition: all var(--dur-fast) ease;
+}
+
+.auth-hub__region-btn:hover {
+  border-color: var(--border-strong);
+  background: var(--bg-surface-subtle);
+}
+
+.auth-hub__region-btn.is-active {
+  background: var(--accent-action-soft);
+  border-color: var(--accent-action);
+  box-shadow: 0 4px 14px rgba(59, 130, 246, 0.16);
+}
+
+.auth-hub__region-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.auth-hub__region-title {
+  font-size: 12.5px;
+  font-weight: 620;
+  color: var(--text-primary);
+}
+
+.auth-hub__region-meta {
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.auth-hub__region-btn.is-active .auth-hub__region-meta {
+  color: #93C5FD;
+}
+
+/* Passkeys & Sessions Lists */
+.auth-hub__list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.auth-hub__row {
+  padding: 11px 12px;
+  border-radius: 14px;
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.auth-hub__row-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex: 1;
+}
+
+.auth-hub__row-icon {
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-crisp);
+  color: #60A5FA;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.auth-hub__row-icon--emerald {
+  background: var(--accent-finance-soft);
+  border-color: var(--accent-finance-border);
+  color: #34D399;
+}
+
+.auth-hub__row-text {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.auth-hub__row-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.auth-hub__row-sub {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+.auth-hub__revoke-btn {
+  height: 28px;
+  padding: 0 10px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-surface-elevated);
+  border: 1px solid var(--border-crisp);
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  font-weight: 600;
+  flex-shrink: 0;
+  transition: all var(--dur-fast) ease;
+}
+
+.auth-hub__revoke-btn:hover:not(:disabled) {
+  background: var(--accent-alert-soft);
+  border-color: var(--accent-alert-border);
+  color: #FDE68A;
+}
+
+.auth-hub__revoke-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.auth-hub__add-passkey-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  animation: hubAccordionIn 180ms var(--ease-spring);
+}
+
+.auth-hub__add-passkey-btn {
+  height: 42px;
+  padding: 0 14px;
+  border-radius: 12px;
+  background: var(--accent-action);
+  color: #F8FAFC;
+  font-size: 12.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: background var(--dur-fast) ease;
+}
+
+.auth-hub__add-passkey-btn:hover:not(:disabled) {
+  background: var(--accent-action-hover);
+}
+
+.auth-hub__add-passkey-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+/* Auth Mode — Login / Sign Up */
+.auth-hub__passkey-hero {
+  width: 100%;
+  min-height: 50px;
+  padding: 10px 16px;
+  border-radius: 15px;
+  background: linear-gradient(145deg, #F8FAFC 0%, #E2E8F0 100%);
+  color: #0A0F1D;
+  font-size: 13.5px;
+  font-weight: 680;
+  letter-spacing: -0.015em;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  box-shadow: 0 10px 26px rgba(2, 6, 18, 0.45);
+  transition: transform var(--dur-instant) var(--ease-spring), opacity var(--dur-fast) ease;
+}
+
+.auth-hub__passkey-hero:hover:not(:disabled) {
+  opacity: 0.94;
+}
+
+.auth-hub__passkey-hero:active:not(:disabled) {
+  transform: scale(0.985);
+}
+
+.auth-hub__passkey-hero:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.auth-hub__divider {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--text-muted);
+  font-size: 11.5px;
+  font-weight: 550;
+}
+
+.auth-hub__divider::before,
+.auth-hub__divider::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: var(--border-subtle);
+}
+
+.auth-hub__password-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.auth-hub__password-wrap .sheet-input {
+  padding-right: 40px;
+}
+
+.auth-hub__password-eye {
+  position: absolute;
+  right: 8px;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-muted);
+  transition: color var(--dur-fast) ease;
+}
+
+.auth-hub__password-eye:hover {
+  color: var(--text-primary);
+}
+
+.auth-hub__demo-hint {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 11px;
+  border-radius: 12px;
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-subtle);
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+.auth-hub__demo-fill {
+  padding: 4px 9px;
+  border-radius: var(--radius-pill);
+  background: var(--accent-action-soft);
+  border: 1px solid var(--accent-action-border);
+  color: #60A5FA;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: all var(--dur-fast) ease;
+}
+
+.auth-hub__demo-fill:hover {
+  background: var(--accent-action);
+  color: #F8FAFC;
+}
+
+.auth-hub__footer-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.auth-hub__logout-btn {
+  width: 100%;
+  height: 40px;
+  border-radius: 12px;
+  background: rgba(245, 158, 11, 0.11);
+  border: 1px solid var(--accent-alert-border);
+  color: #FDE68A;
+  font-size: 13px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  transition: all var(--dur-fast) ease;
+}
+
+.auth-hub__logout-btn:hover:not(:disabled) {
+  background: rgba(245, 158, 11, 0.2);
+}
+
+/* ============================================================================
+   5. AutonomyCenterSheet — Segmented Tabs & Routines Proactives Cards
+   ============================================================================ */
+
+.autonomy-hub__tab-wrap {
+  padding: 10px 18px 2px;
+  flex-shrink: 0;
+}
+
+.autonomy-hub__tab-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 17px;
+  padding: 0 5px;
+  margin-left: 6px;
+  border-radius: var(--radius-pill);
+  background: rgba(16, 185, 129, 0.18);
+  border: 1px solid rgba(16, 185, 129, 0.36);
+  color: #6EE7B7;
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.routines-hub__list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.routines-hub__card {
+  padding: 13px 14px;
+  border-radius: 16px;
+  background: linear-gradient(155deg, #182339 0%, #121A2C 100%);
+  border: 1px solid var(--border-crisp);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  transition: border-color var(--dur-fast) ease, background var(--dur-fast) ease, opacity var(--dur-fast) ease;
+}
+
+.routines-hub__card:hover {
+  border-color: var(--border-strong);
+}
+
+.routines-hub__card--off {
+  background: var(--bg-surface-subtle);
+  border-color: var(--border-subtle);
+}
+
+.routines-hub__card--off .routines-hub__summary {
+  opacity: 0.66;
+}
+
+.routines-hub__card-top {
+  display: flex;
+  align-items: flex-start;
+  gap: 11px;
+}
+
+.routines-hub__icon {
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-crisp);
+  color: var(--text-muted);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  transition: all var(--dur-fast) ease;
+}
+
+.routines-hub__icon.is-active {
+  background: rgba(59, 130, 246, 0.14);
+  border-color: var(--accent-action-border);
+  color: #60A5FA;
+}
+
+.routines-hub__info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.routines-hub__title-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.routines-hub__title {
+  font-size: 13.5px;
+  font-weight: 640;
+  letter-spacing: -0.015em;
+  color: var(--text-primary);
+  line-height: 1.25;
+}
+
+.routines-hub__trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  font-weight: 550;
+  color: #93C5FD;
+  flex-wrap: wrap;
+}
+
+.routines-hub__summary {
+  font-size: 12px;
+  color: var(--text-secondary);
+  line-height: 1.38;
+}
+
+.routines-hub__card-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.routines-hub__meta {
+  font-size: 11px;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.routines-hub__run-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 29px;
+  padding: 0 11px;
+  border-radius: var(--radius-pill);
+  background: var(--accent-action-soft);
+  border: 1px solid var(--accent-action-border);
+  color: #93C5FD;
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: all var(--dur-fast) ease;
+}
+
+.routines-hub__run-btn:hover:not(:disabled) {
+  background: var(--accent-action);
+  border-color: var(--accent-action);
+  color: #F8FAFC;
+}
+
+.routines-hub__run-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+

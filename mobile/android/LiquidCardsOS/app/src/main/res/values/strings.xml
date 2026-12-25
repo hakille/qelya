@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Qelya</string>
+    <string name="qelya_widget_label">Qelya</string>
+    <string name="liquid_widget_description">Reste-à-vivre, prochain moment et accès direct à L\'Œil</string>
+</resources>

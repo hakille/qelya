@@ -1,0 +1,48 @@
+[package]
+name = "liquid-gateway"
+version = "0.1.0"
+edition = "2021"
+description = "Dual-stack Edge Gateway (QUIC/LCBP + Axum HTTP/REST + Binary WebSocket) for Liquid Cards OS"
+license = "MIT"
+
+[lib]
+name = "liquid_gateway"
+path = "src/lib.rs"
+
+[[bin]]
+name = "liquid-gateway"
+path = "src/main.rs"
+
+[dependencies]
+lcbp-protocol = { path = "../lcbp-protocol" }
+liquid-primitives = { path = "../liquid-primitives" }
+liquid-crypto = { path = "../liquid-crypto" }
+liquid-ledger = { path = "../liquid-ledger" }
+liquid-wasm-sandbox = { path = "../liquid-wasm-sandbox" }
+liquid-core = { path = "../liquid-core" }
+liquid-ai-router = { path = "../liquid-ai-router" }
+liquid-auth = { path = "../liquid-auth" }
+liquid-mcp = { path = "../liquid-mcp" }
+liquid-proactive = { path = "../liquid-proactive" }
+
+tokio = { version = "1", features = ["full"] }
+axum = { version = "0.8", features = ["ws"] }
+tower-http = { version = "0.6", features = ["cors", "fs", "trace"] }
+quinn = "0.11"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rcgen = "0.13"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+hex = "0.4"
+uuid = { version = "1", features = ["v4", "serde"] }
+chrono = { version = "0.4", features = ["serde"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+thiserror = "2"
+parking_lot = "0.12"
+futures-util = "0.3"
+
+[dev-dependencies]
+reqwest = { version = "0.12", default-features = false, features = ["json"] }
+tokio-tungstenite = "0.26"
+tower = { version = "0.5", features = ["util"] }

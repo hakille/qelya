@@ -1,0 +1,901 @@
+/* ============================================================================
+   Couche B — Liquid Ephemeral Stack, Atomic Primitives & Biometric Pay v2
+   Apple Pay × VisionOS floating materialization & Direct Voice Waveform.
+   ============================================================================ */
+
+.ephemeral-backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: 25;
+  background: rgba(5, 9, 18, 0.76);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  padding: 10px 12px 12px;
+  animation: fadeIn 180ms ease-out;
+}
+
+@keyframes fadeIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes cardMaterialize {
+  from {
+    opacity: 0;
+    transform: translateY(30px) scale(0.968);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.ephemeral-card {
+  position: relative;
+  max-height: 100%;
+  background: linear-gradient(180deg, #182237 0%, var(--bg-surface) 18%, #111829 100%);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-card);
+  box-shadow: var(--shadow-ephemeral);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  animation: cardMaterialize 290ms var(--ease-spring);
+  will-change: transform, opacity;
+  transition: transform 260ms var(--ease-spring), opacity 220ms ease;
+}
+
+.ephemeral-card--dragging {
+  transition: none;
+}
+
+.ephemeral-card--dissolving {
+  transform: translateX(-115%) rotate(-2deg);
+  opacity: 0;
+}
+
+.ephemeral-handle-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 14px 8px;
+  border-bottom: 1px solid var(--border-subtle);
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.ephemeral-meta-pills {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.ephemeral-dissolve-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 27px;
+  padding: 0 10px;
+  border-radius: var(--radius-pill);
+  background: rgba(15, 23, 42, 0.72);
+  border: 1px solid var(--border-crisp);
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  font-weight: 550;
+  transition: all var(--dur-fast) ease;
+}
+
+.ephemeral-dissolve-btn:hover {
+  color: var(--text-primary);
+  border-color: var(--border-strong);
+  background: var(--bg-surface-elevated);
+}
+
+.ephemeral-header {
+  padding: 10px 16px 3px;
+  flex-shrink: 0;
+}
+
+.ephemeral-title {
+  font-size: 18px;
+  font-weight: 650;
+  letter-spacing: -0.025em;
+  color: var(--text-primary);
+  line-height: 1.22;
+}
+
+.ephemeral-subtitle {
+  font-size: 12px;
+  color: var(--text-secondary);
+  margin-top: 2px;
+}
+
+.ephemeral-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 10px 16px 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+}
+
+/* ============================================================================
+   Atomic Primitives (0x01 .. 0x0F)
+   ============================================================================ */
+
+/* 0x01 HeaderStat */
+.prim-header-stat {
+  padding: 11px 14px;
+  border-radius: 14px;
+  background: var(--bg-surface-subtle);
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+
+.prim-header-stat-label {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  font-weight: 550;
+}
+
+.prim-header-stat-val,
+.prim-header-stat-value {
+  font-size: 21px;
+  font-weight: 700;
+  letter-spacing: -0.025em;
+  color: var(--text-primary);
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.prim-header-stat-unit {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+/* 0x02 SpatialMiniMap */
+.prim-minimap {
+  border-radius: 15px;
+  overflow: hidden;
+  border: 1px solid var(--border-crisp);
+  background: #0A1120;
+}
+
+.prim-minimap-svg {
+  width: 100%;
+  height: 132px;
+  display: block;
+}
+
+.prim-minimap-legend {
+  padding: 8px 12px;
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  border-top: 1px solid var(--border-subtle);
+  background: var(--bg-surface-subtle);
+}
+
+/* 0x03 OptionSelector */
+.prim-options {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.prim-prompt {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.prim-option-btn {
+  width: 100%;
+  padding: 11px 13px;
+  border-radius: 14px;
+  background: var(--bg-surface-subtle);
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  text-align: left;
+  transition: all var(--dur-fast) var(--ease-spring);
+}
+
+.prim-option-btn:hover {
+  border-color: var(--border-strong);
+  background: var(--bg-surface-elevated);
+}
+
+.prim-option-btn--selected {
+  background: var(--accent-action-soft);
+  border-color: var(--accent-action);
+}
+
+.prim-option-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.prim-option-sub {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  margin-top: 2px;
+}
+
+.prim-option-right {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 3px;
+  flex-shrink: 0;
+}
+
+/* 0x04 SplitAllocator */
+.prim-split {
+  padding: 14px;
+  border-radius: 16px;
+  background: var(--bg-surface-subtle);
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.prim-split-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.prim-split-row {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 10px 11px;
+  border-radius: 12px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+}
+
+.prim-split-row-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.prim-split-name {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.prim-split-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 5px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-subtle);
+  cursor: pointer;
+}
+
+.prim-split-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--text-primary);
+  border: 2px solid var(--accent-action);
+  box-shadow: 0 2px 6px rgba(2, 6, 18, 0.55);
+}
+
+.prim-split-slider::-moz-range-thumb {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--text-primary);
+  border: 2px solid var(--accent-action);
+}
+
+.prim-split-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.share-link-box {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 12px;
+  border-radius: 11px;
+  background: var(--accent-finance-soft);
+  border: 1px solid var(--accent-finance-border);
+  font-size: 11.5px;
+  color: #34D399;
+}
+
+/* 0x05 TimeSlotPicker */
+.prim-slots-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.prim-slot-btn {
+  padding: 11px 12px;
+  border-radius: 13px;
+  background: var(--bg-surface-subtle);
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  transition: all var(--dur-fast) ease;
+}
+
+.prim-slot-btn:hover {
+  border-color: var(--border-strong);
+}
+
+.prim-slot-btn--selected {
+  background: var(--accent-action-soft);
+  border-color: var(--accent-action);
+}
+
+.prim-slot-btn--conflict {
+  border-color: var(--accent-alert-border);
+}
+
+/* ============================================================================
+   0x06 Apple Pay-Grade VerifiedPayTrigger (800 ms Biometric Hold-to-Pay)
+   Supports both .verified-pay-v2 / .pay-hold-btn and legacy .verified-pay-box
+   ============================================================================ */
+
+@keyframes paySuccessBurst {
+  0% {
+    transform: translate(-50%, -50%) scale(0.35);
+    opacity: 0.78;
+  }
+  100% {
+    transform: translate(-50%, -50%) scale(2.8);
+    opacity: 0;
+  }
+}
+
+@keyframes checkPop {
+  0% {
+    transform: scale(0.6);
+    opacity: 0;
+  }
+  65% {
+    transform: scale(1.1);
+    opacity: 1;
+  }
+  100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+}
+
+.verified-pay-v2,
+.verified-pay-box {
+  position: relative;
+  border-radius: 18px;
+  background: linear-gradient(165deg, #101A2F 0%, #0B1222 100%);
+  border: 1px solid var(--accent-finance-border);
+  box-shadow: 0 12px 28px rgba(2, 6, 18, 0.48), 0 1px 0 var(--border-specular) inset;
+  padding: 13px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  overflow: hidden;
+}
+
+.verified-pay-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.verified-pay-attestation {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #34D399;
+}
+
+.verified-pay-summary {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.verified-pay-merchant {
+  font-size: 14.5px;
+  font-weight: 650;
+  color: var(--text-primary);
+}
+
+.verified-pay-amount {
+  font-size: 21px;
+  font-weight: 700;
+  letter-spacing: -0.025em;
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+}
+
+.pay-hold-btn,
+.verified-pay-hold-btn {
+  position: relative;
+  width: 100%;
+  height: 50px;
+  border-radius: 14px;
+  background: linear-gradient(180deg, #1A253C 0%, #141D30 100%);
+  border: 1px solid var(--border-strong);
+  box-shadow: 0 4px 14px rgba(2, 6, 18, 0.42), 0 1px 0 var(--border-specular) inset;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  color: var(--text-primary);
+  font-size: 13.5px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  user-select: none;
+  touch-action: none;
+  transition: border-color var(--dur-fast) ease,
+    transform 140ms var(--ease-spring),
+    box-shadow var(--dur-fast) ease;
+}
+
+.pay-hold-btn:hover,
+.verified-pay-hold-btn:hover {
+  border-color: var(--accent-finance-border);
+}
+
+.pay-hold-btn.is-holding,
+.verified-pay-hold-btn--holding {
+  border-color: var(--accent-finance);
+  transform: scale(0.986);
+  box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.16);
+}
+
+/* Smooth Electric Blue -> Emerald Biometric Progress Track */
+.pay-hold-fill,
+.verified-pay-fill {
+  position: absolute;
+  inset: 0;
+  right: auto;
+  background: linear-gradient(
+    90deg,
+    rgba(59, 130, 246, 0.42) 0%,
+    rgba(16, 185, 129, 0.56) 65%,
+    rgba(16, 185, 129, 0.78) 100%
+  );
+  pointer-events: none;
+  will-change: width;
+}
+
+.verified-pay-hold-content {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* Radial Emerald Confirmation Ripple on Settlement */
+.pay-success-burst {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 110px;
+  height: 110px;
+  border-radius: 50%;
+  background: radial-gradient(
+    circle,
+    rgba(16, 185, 129, 0.48) 0%,
+    rgba(16, 185, 129, 0.16) 50%,
+    transparent 74%
+  );
+  pointer-events: none;
+  animation: paySuccessBurst 620ms var(--ease-spring) forwards;
+}
+
+.verified-pay-settled {
+  position: relative;
+  overflow: hidden;
+  padding: 15px;
+  border-radius: 16px;
+  background: linear-gradient(155deg, rgba(16, 185, 129, 0.18) 0%, rgba(16, 185, 129, 0.08) 100%);
+  border: 1px solid var(--accent-finance-border);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  animation: checkPop 340ms var(--ease-spring);
+}
+
+/* 0x0A PriceComparator */
+.prim-price-comp {
+  padding: 14px;
+  border-radius: 16px;
+  background: var(--bg-surface-subtle);
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+}
+
+.price-compare-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.price-tile {
+  padding: 11px 12px;
+  border-radius: 13px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.price-tile--best {
+  border-color: var(--accent-finance-border);
+  background: rgba(16, 185, 129, 0.08);
+}
+
+.price-chart-wrap {
+  position: relative;
+  padding: 10px 12px;
+  border-radius: 13px;
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-subtle);
+}
+
+.price-chart-tooltip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 9px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-surface-elevated);
+  border: 1px solid var(--border-strong);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.vcard-cta-btn {
+  width: 100%;
+  height: 42px;
+  border-radius: 13px;
+  background: var(--accent-action);
+  color: #F8FAFC;
+  font-size: 12.5px;
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  transition: background var(--dur-fast) ease, transform var(--dur-instant) ease;
+}
+
+.vcard-cta-btn:hover {
+  background: var(--accent-action-hover);
+}
+
+.vcard-cta-btn:active {
+  transform: scale(0.985);
+}
+
+/* 0x0B FilteredList */
+.prim-filter-pills {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.filter-pill {
+  height: 27px;
+  padding: 0 11px;
+  border-radius: var(--radius-pill);
+  font-size: 11.5px;
+  font-weight: 550;
+  background: var(--bg-surface-subtle);
+  border: 1px solid var(--border-crisp);
+  color: var(--text-secondary);
+  transition: all var(--dur-fast) ease;
+}
+
+.filter-pill:hover {
+  color: var(--text-primary);
+}
+
+.filter-pill--active {
+  background: var(--accent-action-soft);
+  border-color: var(--accent-action);
+  color: #60A5FA;
+}
+
+.filtered-item-row {
+  padding: 11px 12px;
+  border-radius: 13px;
+  background: var(--bg-surface-subtle);
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.filtered-item-row--incompat {
+  opacity: 0.44;
+}
+
+/* 0x0C QrPayBadge */
+.prim-qr-card {
+  padding: 13px;
+  border-radius: 15px;
+  background: var(--bg-surface-subtle);
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.qr-svg-box {
+  width: 78px;
+  height: 78px;
+  padding: 6px;
+  border-radius: 11px;
+  background: #F8FAFC;
+  flex-shrink: 0;
+}
+
+/* 0x0D AlertBanner */
+.prim-alert {
+  padding: 12px 14px;
+  border-radius: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.prim-alert--alert {
+  background: var(--accent-alert-soft);
+  border: 1px solid var(--accent-alert-border);
+}
+
+.prim-alert--finance {
+  background: var(--accent-finance-soft);
+  border: 1px solid var(--accent-finance-border);
+}
+
+.prim-alert--action {
+  background: var(--accent-action-soft);
+  border: 1px solid var(--accent-action-border);
+}
+
+.prim-alert--neutral {
+  background: var(--bg-surface-subtle);
+  border: 1px solid var(--border-crisp);
+}
+
+/* 0x0E ProgressSkeleton */
+.prim-skeleton {
+  padding: 13px 14px;
+  border-radius: 14px;
+  background: var(--bg-surface-subtle);
+  border: 1px solid var(--border-crisp);
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.skeleton-track {
+  height: 5px;
+  border-radius: 999px;
+  background: var(--bg-canvas);
+  overflow: hidden;
+}
+
+.skeleton-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent-action);
+  transition: width 240ms var(--ease-spring);
+}
+
+/* 0x0F ActionChipRow */
+.prim-chip-row {
+  display: flex;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+
+.prim-action-chip {
+  height: 32px;
+  padding: 0 13px;
+  border-radius: var(--radius-pill);
+  font-size: 12px;
+  font-weight: 550;
+  background: var(--bg-surface-subtle);
+  border: 1px solid var(--border-crisp);
+  color: var(--text-primary);
+  transition: all var(--dur-fast) var(--ease-spring);
+}
+
+.prim-action-chip:hover {
+  border-color: var(--accent-action-border);
+  background: var(--accent-action-soft);
+  color: #60A5FA;
+}
+
+.prim-action-chip:active {
+  transform: scale(0.96);
+}
+
+/* ============================================================================
+   Contextual Direct Voice Mutation Strip & Smooth CSS Waveform Bars
+   ============================================================================ */
+
+.mutation-bar {
+  padding: 9px 14px 11px;
+  border-top: 1px solid var(--border-subtle);
+  background: #0F1627;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  flex-shrink: 0;
+}
+
+.mutation-pills {
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+  padding-bottom: 1px;
+  padding-right: 24px;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+  -webkit-mask-image: linear-gradient(to right, #000 86%, transparent 100%);
+  mask-image: linear-gradient(to right, #000 86%, transparent 100%);
+}
+
+.mutation-pills::-webkit-scrollbar {
+  display: none;
+}
+
+.mutation-pill {
+  flex-shrink: 0;
+  height: 26px;
+  padding: 0 11px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-crisp);
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 550;
+  transition: all var(--dur-fast) ease;
+}
+
+.mutation-pill:hover {
+  color: var(--text-primary);
+  border-color: var(--accent-action-border);
+  background: var(--bg-surface-elevated);
+}
+
+.voice-hold-btn {
+  width: 100%;
+  height: 35px;
+  border-radius: 11px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-crisp);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 550;
+  color: var(--text-secondary);
+  transition: all var(--dur-fast) var(--ease-spring);
+}
+
+.voice-hold-btn:hover {
+  color: var(--text-primary);
+  border-color: var(--accent-action-border);
+}
+
+.voice-hold-btn--listening {
+  background: var(--accent-action-soft);
+  border-color: var(--accent-action);
+  color: #60A5FA;
+}
+
+/* Smooth Animated Voice Waveform Bars */
+@keyframes voiceWaveBar {
+  0%,
+  100% {
+    transform: scaleY(0.28);
+  }
+  50% {
+    transform: scaleY(1);
+  }
+}
+
+.voice-waveform-bars {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 16px;
+}
+
+.voice-waveform-bars > span {
+  width: 2.5px;
+  height: 100%;
+  border-radius: var(--radius-pill);
+  background: var(--accent-action);
+  transform-origin: center;
+  animation: voiceWaveBar 680ms ease-in-out infinite;
+}
+
+.voice-waveform-bars > span:nth-child(1) {
+  animation-delay: 0ms;
+}
+
+.voice-waveform-bars > span:nth-child(2) {
+  animation-delay: 110ms;
+}
+
+.voice-waveform-bars > span:nth-child(3) {
+  animation-delay: 220ms;
+}
+
+.voice-waveform-bars > span:nth-child(4) {
+  animation-delay: 90ms;
+}
+
+.voice-waveform-bars > span:nth-child(5) {
+  animation-delay: 190ms;
+}

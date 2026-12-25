@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.Qelya" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/qelya_oled_canvas</item>
+        <item name="android:colorBackground">@color/qelya_oled_canvas</item>
+        <item name="android:statusBarColor">@color/qelya_oled_canvas</item>
+        <item name="android:navigationBarColor">@color/qelya_oled_canvas</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
+        <item name="android:enforceNavigationBarContrast">false</item>
+    </style>
+
+    <color name="qelya_oled_canvas">#0A0F1D</color>
+</resources>
